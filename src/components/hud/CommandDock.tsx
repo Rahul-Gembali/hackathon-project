@@ -180,8 +180,8 @@ export function CommandDock() {
         role="toolbar"
         aria-label="Mission command dock"
         live
-        tint={0.82}
-        blur={4}
+        tint={0.72}
+        blur={6}
         className="pointer-events-auto w-auto max-w-[calc(100vw-20px)] rounded-2xl px-2 py-2 md:px-2.5 md:py-1.5"
       >
         <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-2.5">
@@ -241,8 +241,9 @@ export function CommandDock() {
                 onClick={() => missionStore.replanFleet()}
                 title={pendingTitle}
                 className={cn(
-                  'relative inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F9662C] px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-[0_2px_8px_rgba(249,102,44,0.32)] transition-transform active:scale-[0.97] hover:bg-[#E55820]',
-                  isDirty && 'ring-2 ring-[#F9662C]/45 ring-offset-1 ring-offset-[#F6F5F0]',
+                  'relative inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F9662C] px-2.5 py-1 text-[11.5px] font-semibold text-white',
+                  'shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_6px_18px_-4px_rgba(249,102,44,0.48)] transition-all active:scale-[0.98] hover:bg-[#E55820]',
+                  isDirty && 'ring-2 ring-[#F9662C]/50 ring-offset-1 ring-offset-[#F6F5F0] animate-pulse motion-reduce:animate-none',
                 )}
               >
                 <RefreshCw className="size-3.5 shrink-0" />
@@ -315,7 +316,8 @@ export function CommandDock() {
               onClick={() => missionStore.replanFleet()}
               title={pendingTitle}
               className={cn(
-                'relative inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F9662C] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-[0_2px_10px_rgba(249,102,44,0.34)] transition-all active:scale-[0.97] hover:bg-[#E55820]',
+                'relative inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F9662C] px-3.5 py-1.5 text-[12px] font-semibold text-white',
+                'shadow-[inset_0_1px_0_rgba(255,255,255,0.36),0_6px_18px_-4px_rgba(249,102,44,0.48)] transition-all active:scale-[0.98] hover:bg-[#E55820]',
                 isDirty &&
                   'ring-2 ring-[#F9662C]/55 ring-offset-1 ring-offset-[#F6F5F0] animate-pulse motion-reduce:animate-none',
               )}

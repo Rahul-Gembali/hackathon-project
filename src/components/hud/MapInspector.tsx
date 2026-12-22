@@ -433,9 +433,9 @@ export function MapInspector({ anchor }: MapInspectorProps) {
         live
         tint={0.84}
         blur={4}
-        className="max-h-[34dvh] w-[calc(100vw-20px)] overflow-y-auto rounded-2xl p-3 md:max-h-none md:w-full md:overflow-visible"
+        className="w-[calc(100vw-20px)] rounded-2xl p-3 md:w-full"
       >
-        <div className="relative">
+        <div className="kestrel-scroll relative max-h-[34dvh] overflow-y-auto overflow-x-hidden md:max-h-none md:overflow-visible">
           <button
             type="button"
             onClick={() => missionStore.selectEntity(null)}

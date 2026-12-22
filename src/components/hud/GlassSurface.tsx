@@ -13,8 +13,7 @@ export interface GlassSurfaceProps {
   'aria-label'?: string;
 }
 
-const MATTE_FALLBACK_CLASS =
-  'border border-[#DCD8CC] bg-[#F6F5F0]/92 text-[#141517] shadow-[0_8px_24px_rgba(20,21,23,0.08)] backdrop-blur-md';
+const MATTE_FALLBACK_CLASS = 'glass-sculpted text-[#141517]';
 
 function detectWebGL2(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
@@ -76,8 +75,8 @@ export function GlassSurface({
   className,
   style,
   live = true,
-  tint = 0.8,
-  blur = 4,
+  tint = 0.74,
+  blur = 5,
   role,
   'aria-label': ariaLabel,
 }: GlassSurfaceProps) {
@@ -105,10 +104,7 @@ export function GlassSurface({
         tint={tint}
         blur={blur}
         style={style}
-        className={cn(
-          'border border-[#DCD8CC]/80 text-[#141517] shadow-[0_8px_28px_rgba(20,21,23,0.10)]',
-          className,
-        )}
+        className={cn('glass-optical-rim text-[#141517]', className)}
       >
         <div className="relative z-10">{children}</div>
       </GlassCard>

@@ -131,7 +131,7 @@ export function EvidenceDrawer() {
           </div>
 
           {/* Scrollable Body */}
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          <div className="kestrel-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3">
             {/* Live Metric Strip */}
             <div className="grid grid-cols-3 gap-1.5">
               {[

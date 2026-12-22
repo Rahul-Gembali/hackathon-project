@@ -266,7 +266,10 @@ export const AirspaceCanvas = forwardRef<AirspaceCanvasHandle, AirspaceCanvasPro
             ),
           );
 
-        return isRouteAnimating || hasUnresolvedConflict || hasActiveHold;
+        // Keep ambient motion flowing (river streamlines, outbound chevron pips, scan sweeps) unless reduced motion
+        const wantsAmbientMotion = !reducedMotionRef.current && !document.hidden;
+
+        return wantsAmbientMotion || isRouteAnimating || hasUnresolvedConflict || hasActiveHold;
       };
 
       let isStepping = false;
@@ -350,7 +353,12 @@ export const AirspaceCanvas = forwardRef<AirspaceCanvasHandle, AirspaceCanvasPro
       };
       window.addEventListener('keydown', handleKeyDown);
 
-      // Expose redraw hook on canvas element dataset? Better via internal closure stored on ref
+      const handleVisibilityChange = () => {
+        if (!document.hidden) scheduleRedraw();
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+
+      // Expose redraw hook on internal closure ref
       scheduleRef.current = scheduleRedraw;
 
       return () => {
@@ -360,6 +368,7 @@ export const AirspaceCanvas = forwardRef<AirspaceCanvasHandle, AirspaceCanvasPro
         resizeObserver.disconnect();
         unsubscribe();
         window.removeEventListener('keydown', handleKeyDown);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
         media.removeEventListener('change', handleMotionChange);
       };
     }, []);

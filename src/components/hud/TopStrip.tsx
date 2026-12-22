@@ -1,4 +1,4 @@
-import { FileText } from 'lucide-react';
+import { FileText, RotateCcw, Zap } from 'lucide-react';
 import { SCENARIOS } from '../../data/scenarios';
 import {
   getActivePlan,
@@ -14,6 +14,12 @@ const PRESET_SHORT_LABELS: Record<(typeof SCENARIOS)[number]['id'], string> = {
   squall: '03 Squall line',
 };
 
+const PROOF_CHIP_LABELS: Record<(typeof SCENARIOS)[number]['id'], string> = {
+  highwater: 'Trigger: Clinic call',
+  dambreach: 'Inspect: 100s conflict',
+  squall: 'Trigger: Drain K02 to 32%',
+};
+
 export function TopStrip() {
   const scenarioId = useMissionStore((s) => s.scenarioId);
   const activeMode = useMissionStore((s) => s.activeMode);
@@ -27,11 +33,13 @@ export function TopStrip() {
 
   const hasAlertDot = isDirty || unassignedCount > 0;
   const hasViolations = violationsCount > 0;
+  const showReset = showBeforeAfter || isDirty;
 
   return (
+    <>
     <header
       className={cn(
-        'fixed inset-x-0 top-0 z-20 border-b border-[#DCD8CC] bg-[#F6F5F0]/92 backdrop-blur-sm',
+        'fixed inset-x-0 top-0 z-20 border-b border-[#DCD8CC] bg-[#F6F5F0]/92 backdrop-blur-md',
         'px-2.5 py-1.5 md:px-4 md:py-0 md:h-[46px]',
       )}
     >
@@ -223,5 +231,37 @@ export function TopStrip() {
         </div>
       </div>
     </header>
+
+    {/* 1-Click Judge Proof Pill floating quietly at top-left below TopStrip */}
+    <div className="fixed left-2.5 top-[92px] z-10 flex items-center gap-1.5 md:left-4 md:top-[54px]">
+      <button
+        type="button"
+        onClick={() => missionStore.runScenarioProof()}
+        className={cn(
+          'inline-flex min-h-[28px] items-center gap-1.5 rounded-full border border-[#DCD8CC] bg-[#F6F5F0]/92 px-2.5 py-1',
+          'text-[11px] font-semibold text-[#141517] shadow-[0_4px_14px_-2px_rgba(20,21,23,0.10)] backdrop-blur-md',
+          'transition-all hover:border-[#F9662C]/60 hover:bg-[#FFFFFF] active:scale-[0.98]',
+        )}
+      >
+        <Zap className="size-3 shrink-0 fill-[#F9662C] text-[#F9662C]" />
+        <span>{PROOF_CHIP_LABELS[scenarioId]}</span>
+      </button>
+      {showReset && (
+        <button
+          type="button"
+          onClick={() => missionStore.resetScenario()}
+          aria-label="Reset scenario"
+          title="Reset scenario"
+          className={cn(
+            'inline-flex size-[28px] items-center justify-center rounded-full border border-[#DCD8CC] bg-[#F6F5F0]/92 text-[#141517]/75',
+            'shadow-[0_4px_14px_-2px_rgba(20,21,23,0.10)] backdrop-blur-md transition-all',
+            'hover:border-[#141517]/40 hover:bg-[#FFFFFF] hover:text-[#141517] active:scale-[0.96]',
+          )}
+        >
+          <RotateCcw className="size-3" />
+        </button>
+      )}
+    </div>
+    </>
   );
 }
