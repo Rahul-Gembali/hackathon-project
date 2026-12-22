@@ -616,7 +616,7 @@ export function EvidenceDrawer() {
                   <li>
                     Battery model tracks starting charge (%), distance/scan energy burn (Wh), and
                     a 15% hard return reserve. Battery aging, temperature derating, and
-                    state-of-health (SOH) are not modeled.
+                    state-of-health (SOH) are not modeled. A mid-mission edit sets the charge at the pause time.
                   </li>
                 </ul>
               </Tabs.Content>

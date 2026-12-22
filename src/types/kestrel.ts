@@ -50,6 +50,12 @@ export interface WaypointSegment {
   taskId?: string;
 }
 
+export interface BatteryChargeSnapshot {
+  timeSec: number;
+  remainingWh: number;
+  energyUsedWh: number;
+}
+
 export interface DronePlan {
   droneId: DroneId;
   taskIds: string[];
@@ -60,6 +66,7 @@ export interface DronePlan {
   distanceM: number;
   energyUsedWh: number;
   returnChargePct: number;
+  chargeSnapshots?: BatteryChargeSnapshot[];
   returnTimeSec: number;
 }
 

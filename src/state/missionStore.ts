@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { GRID_COLS, GRID_ROWS, SCAN_DWELL_SEC } from '../config/constants'
 import { findPracticeStop } from '../data/practiceStops'
 import { SCENARIOS } from '../data/scenarios'
+import { chargePctAtTime } from '../engine/scoring'
 import { ReplanInfeasibleError, solveMission, type ReplanFailure, type SolveMissionInput } from '../engine/solver'
 import type { DroneId, DroneSpec, GridCoord, MissionPlanResult, MissionTask, NoFlyZone,
   PlannerMode, ScenarioPreset, SensorType, TaskPriority } from '../types/kestrel'
@@ -32,6 +33,7 @@ export interface MissionStoreState {
   dirtyHints: string[]
   replanError: ReplanFailure | null
   committedSnapshot: CommittedSnapshot | null
+  pendingChargePct: Partial<Record<DroneId, number>>
   kestrelPlan: MissionPlanResult
   greedyPlan: MissionPlanResult
   beforePlan: MissionPlanResult | null
@@ -42,6 +44,11 @@ export interface MissionStoreState {
 
 export function getActivePlan(state: MissionStoreState) {
   return state.activeMode === 'kestrel' ? state.kestrelPlan : state.greedyPlan
+}
+
+export function getDroneChargePct(state: MissionStoreState, drone: DroneSpec): number {
+  return state.pendingChargePct[drone.id] ??
+    chargePctAtTime(drone, getActivePlan(state).dronePlans[drone.id], state.playback.currentTimeSec)
 }
 
 export function getPriorPlanForActiveMode(state: MissionStoreState) {
@@ -72,6 +79,7 @@ function loadScenario(scenarioId: ScenarioId) {
     scenarioId, scenario, drones, tasks, noFlyZones,
     ...solveBoth({ drones, tasks, noFlyZones, pauseTimeSec: 0, priorPlan: null }),
     replanError: null,
+    pendingChargePct: {},
     committedSnapshot: structuredClone({ drones, tasks, noFlyZones, currentTimeSec: 0 }),
     beforePlan: null, beforeGreedyPlan: null, showBeforeAfter: false, isDirty: false,
     dirtyHints: [], selectedEntity: null, activeTool: 'inspect' as const,
@@ -111,8 +119,7 @@ export function createMissionStore() {
 
   function taskCompleted(taskId: string) {
     const time = state.playback.currentTimeSec
-    return getCompletedTaskIdsAtTime(state.kestrelPlan, time).has(taskId) ||
-      getCompletedTaskIdsAtTime(getActivePlan(state), time).has(taskId)
+    return getCompletedTaskIdsAtTime(getActivePlan(state), time).has(taskId)
   }
 
   function selectScenario(id: ScenarioId) {
@@ -137,8 +144,9 @@ export function createMissionStore() {
   function setDroneBattery(droneId: DroneId, chargePct: number) {
     const drone = state.drones.find(item => item.id === droneId)
     const pct = clamp(Math.round(chargePct), 15, 100)
-    if (!drone || drone.initialChargePct === pct) return
+    if (!drone || Math.abs(getDroneChargePct(state, drone) - pct) < 1e-8) return
     edit({ drones: state.drones.map(item => item.id === droneId ? { ...item, initialChargePct: pct } : item),
+      pendingChargePct: { ...state.pendingChargePct, [droneId]: pct },
       replanError: state.replanError?.droneId === droneId ? null : state.replanError },
       `Set ${droneId} battery to ${pct}%`)
   }
@@ -148,8 +156,9 @@ export function createMissionStore() {
     const pauseTimeSec = playback.currentTimeSec
     let plans: ReturnType<typeof solveBoth>
     try {
+      // Give both planners the same flight history and charge readings from the displayed plan.
       plans = solveBoth({ drones, tasks, noFlyZones, pauseTimeSec,
-        priorPlan: pauseTimeSec > 0 ? kestrelPlan : null })
+        priorPlan: getActivePlan(state), chargeOverridesPct: state.pendingChargePct })
     } catch (error) {
       if (!(error instanceof ReplanInfeasibleError)) throw error
       update({ replanError: error.failure, isDirty: true, playback: { ...playback, isPlaying: false } })
@@ -159,7 +168,8 @@ export function createMissionStore() {
     const currentTimeSec = clamp(pauseTimeSec, 0, lastReturnSec)
     update({
       ...plans, beforePlan: kestrelPlan, beforeGreedyPlan: greedyPlan,
-      replanError: null, committedSnapshot: structuredClone({ drones, tasks, noFlyZones, currentTimeSec }),
+      replanError: null, pendingChargePct: {},
+      committedSnapshot: structuredClone({ drones, tasks, noFlyZones, currentTimeSec }),
       isDirty: false, dirtyHints: [], showBeforeAfter: true, planRevision: state.planRevision + 1,
       playback: { ...playback, isPlaying: false, currentTimeSec },
     })
@@ -169,7 +179,7 @@ export function createMissionStore() {
     if (!state.committedSnapshot) return
     const { drones, tasks, noFlyZones } = structuredClone(state.committedSnapshot)
     const currentTimeSec = clamp(state.playback.currentTimeSec, 0, getActivePlan(state).metrics.lastReturnSec)
-    update({ drones, tasks, noFlyZones, isDirty: false, dirtyHints: [], replanError: null,
+    update({ drones, tasks, noFlyZones, isDirty: false, dirtyHints: [], pendingChargePct: {}, replanError: null,
       selectedEntity: null, playback: { ...state.playback, isPlaying: false, currentTimeSec } })
   }
 

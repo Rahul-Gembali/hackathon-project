@@ -24,7 +24,7 @@ Open the live demo and click **Evidence** in the top bar (or use the bottom comm
 1. Select **03 Squall line** and click **Evidence → Run demo proof** (or open **Battery** / tap **K02**, drain charge to `32%`, and press **Replan fleet**).
 2. Observe **K04** take over **Ferry landing** while **K02** serves only **West jetty** and returns above the `15%` reserve floor.
 
-> **Mid-mission replan:** Press **Play** (or `Space`), pause partway through a sortie, perturb a task priority or airspace closure, and click **Replan fleet**. Completed scans remain locked while remaining work replans from each drone's current position.
+> **Mid-mission replan:** Press **Play** (or `Space`), pause partway through a sortie, perturb a task priority or airspace closure, and click **Replan fleet**. Both planners keep the displayed plan's completed scans and resume from the same paused drone positions. A battery edit sets the selected drone's charge at the pause time.
 
 ---
 
@@ -51,7 +51,7 @@ Score = 45C + 30R + 20 max(0, 1 - T/1200) + 5(1 - E/B)
 | `B` | Starting fleet energy (`Wh`) |
 
 ### Tech Stack
-- **Core Solver & State:** TypeScript (`src/engine/`, `src/state/`, `src/data/`), verified with Vitest (`32` unit tests).
+- **Core Solver & State:** TypeScript (`src/engine/`, `src/state/`, `src/data/`), verified with Vitest.
 - **Cartography:** DPR-aware pure Canvas2D sectional chart (`src/components/canvas/`) with Swiss drafting tokens (`#F6F5F0` vellum, `#141517` ink, `#DCD8CC` contour, `#97CCDB` water, `#F9662C` action, `#D92D20` closure).
 - **Flight Desk HUD:** React 19, Vite, Tailwind CSS v4, Radix UI (`Dialog`, `Tabs`, `Slider`), and `@liquid-glass` strictly on the floating Command Dock and contextual Map Inspector (with automatic matte Drafting Vellum fallback when WebGL2 is unavailable or reduced motion/transparency is requested).
 
@@ -63,7 +63,7 @@ Score = 45C + 30R + 20 max(0, 1 - T/1200) + 5(1 - E/B)
 npm install
 npm run dev          # http://localhost:5173
 npx tsc --noEmit     # Strict TypeScript check
-npx vitest run       # 32 unit tests across data, solver, and mission store
+npx vitest run       # Unit tests across data, solver, and mission store
 npm run build        # Production bundle -> dist/
 npm run preview      # Preview production bundle locally
 ```
@@ -74,7 +74,7 @@ npm run preview      # Preview production bundle locally
 
 - Virtual 2D grid (`36 × 24` cells at `100 m` resolution) with flat terrain and no elevation/obstacle height modeling.
 - Constant per-drone cruise speed and linear `Wh/km` battery burn; wind fields, gusts, and variable payloads are not modeled.
-- Battery model tracks starting charge (%), distance/scan energy burn (Wh), and a 15% hard return reserve. Battery aging, temperature derating, and state-of-health (SOH) are not modeled.
+- Battery model tracks charge (%), distance/scan energy burn (Wh), and a 15% hard return reserve. Battery aging, temperature derating, and state-of-health (SOH) are not modeled.
 - No-fly closures are axis-aligned discrete cell rectangles (`active` or `bypassed`).
 - Deconfliction operates solely through pre-leg launch holds (`10 s` increments up to `180 s`) rather than altitude layering or speed modulation.
 - All telemetry, runtime (`ms`), scores, and handoff deltas are computed live from simulation inputs—no external telemetry or backend services are required.

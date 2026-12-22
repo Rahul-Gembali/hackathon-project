@@ -1,12 +1,14 @@
 import { CELL_SIZE_M, MIN_RETURN_RESERVE_RATIO, PRIORITY_WEIGHTS, SCAN_DWELL_SEC,
   SCORE_HORIZON_SEC, SCORE_WEIGHTS } from '../config/constants'
-import type { DroneId, DronePlan, DroneSpec, GridCoord, MissionTask, NoFlyZone,
+import type { BatteryChargeSnapshot, DroneId, DronePlan, DroneSpec, GridCoord, MissionTask, NoFlyZone,
   PlanMetrics, UnassignedTask, WaypointSegment } from '../types/kestrel'
-import { findPathAStar } from './astar'
+import { findPathAStar, isCellBlocked } from './astar'
 
 export interface FrozenDroneState {
   droneId: DroneId
   startCoord: GridCoord
+  position: GridCoord
+  chargeSnapshots: BatteryChargeSnapshot[]
   startTimeSec: number
   remainingWh: number
   priorDistanceM: number
@@ -21,6 +23,42 @@ export type Plans = Record<DroneId, DronePlan>
 export type Simulation = { feasible: true; plan: DronePlan; reason?: never } |
   { feasible: false; reason: UnassignedTask['reason']; plan?: never }
 
+export function flightDistanceM(from: GridCoord, to: GridCoord): number {
+  return Math.hypot(to.x - from.x, to.y - from.y) * CELL_SIZE_M
+}
+
+export function segmentEnergyWh(drone: DroneSpec, segment: WaypointSegment): number {
+  if (segment.kind === 'scan') return drone.scanWh * (segment.endSec - segment.startSec) / SCAN_DWELL_SEC
+  return flightDistanceM(segment.from, segment.to) / 1000 * drone.burnWhPerKm
+}
+
+export function getChargeSnapshots(drone: DroneSpec, plan: DronePlan): BatteryChargeSnapshot[] {
+  return plan.chargeSnapshots ?? [{
+    timeSec: 0, energyUsedWh: 0,
+    remainingWh: plan.returnChargePct / 100 * drone.batteryWh + plan.energyUsedWh,
+  }]
+}
+
+export function remainingChargeWh(drone: DroneSpec, plan: DronePlan, timeSec: number, energyUsedWh: number): number {
+  const snapshots = getChargeSnapshots(drone, plan)
+  let snapshot = snapshots[0]
+  for (const item of snapshots) {
+    if (item.timeSec > timeSec) break
+    snapshot = item
+  }
+  return Math.min(drone.batteryWh, Math.max(0, snapshot.remainingWh - (energyUsedWh - snapshot.energyUsedWh)))
+}
+
+export function chargePctAtTime(drone: DroneSpec, plan: DronePlan, timeSec: number): number {
+  let energyUsedWh = 0
+  for (const segment of plan.segments) {
+    if (segment.startSec >= timeSec) break
+    const elapsedFraction = Math.min(1, (timeSec - segment.startSec) / (segment.endSec - segment.startSec))
+    energyUsedWh += segmentEnergyWh(drone, segment) * elapsedFraction
+  }
+  return remainingChargeWh(drone, plan, timeSec, energyUsedWh) / drone.batteryWh * 100
+}
+
 export function simulateDroneRoute(drone: DroneSpec, taskIds: string[], taskMap: Map<string, MissionTask>,
   zones: NoFlyZone[], holdSec: number, pathCache: Map<string, GridCoord[] | null>,
   frozen?: FrozenDroneState): Simulation {
@@ -28,7 +66,7 @@ export function simulateDroneRoute(drone: DroneSpec, taskIds: string[], taskMap:
   if (tasks.some(t => !t || !drone.sensors.includes(t.requiredSensor))) {
     return { feasible: false, reason: 'no_matching_sensor' }
   }
-  let coord = frozen?.startCoord ?? drone.depot
+  let coord = frozen?.position ?? drone.depot
   let time = frozen?.startTimeSec ?? 0
   const segments = [...(frozen?.priorSegments ?? [])]
   const waypoints = [...(frozen?.priorWaypoints ?? [])]
@@ -42,7 +80,19 @@ export function simulateDroneRoute(drone: DroneSpec, taskIds: string[], taskMap:
     coord = to
   }
   if (!tasks.length) holdSec = 0
-  if (holdSec > 0) emit(coord, holdSec, 'hold')
+  if (holdSec > 0) {
+    if (isCellBlocked(frozen?.startCoord ?? coord, zones)) return { feasible: false, reason: 'blocked_by_closure' }
+    emit(coord, holdSec, 'hold')
+  }
+  if (frozen) {
+    // Fly the fractional distance to the grid cell center before running A*.
+    const metres = flightDistanceM(coord, frozen.startCoord)
+    if (metres > 0) {
+      distance += metres
+      waypoints.push(frozen.startCoord)
+      emit(frozen.startCoord, metres / drone.speedMs, tasks.length ? 'transit' : 'return', tasks[0]?.id)
+    }
+  }
   for (const task of [...tasks, undefined]) {
     const goal = task?.coord ?? drone.depot
     if (task || coord.x !== goal.x || coord.y !== goal.y) {
@@ -74,7 +124,10 @@ export function simulateDroneRoute(drone: DroneSpec, taskIds: string[], taskMap:
     waypoints, segments, taskArrivalsSec, holdSec,
     distanceM: (frozen?.priorDistanceM ?? 0) + distance,
     energyUsedWh: (frozen?.priorEnergyUsedWh ?? 0) + energy,
-    returnChargePct: segments.length ? remaining / drone.batteryWh * 100 : drone.initialChargePct,
+    returnChargePct: remaining / drone.batteryWh * 100,
+    chargeSnapshots: frozen?.chargeSnapshots ?? [{
+      timeSec: 0, energyUsedWh: 0, remainingWh: drone.batteryWh * (drone.initialChargePct / 100),
+    }],
     returnTimeSec: segments.at(-1)?.endSec ?? 0,
   } }
 }
@@ -85,7 +138,7 @@ export function evaluatePlanMetrics(drones: DroneSpec[], tasks: MissionTask[], d
   const arrivals: Record<string, number> = Object.create(null)
   for (const drone of drones) {
     const plan = dronePlans[drone.id]
-    startingWh += drone.batteryWh * (drone.initialChargePct / 100)
+    startingWh += plan.chargeSnapshots?.[0]?.remainingWh ?? drone.batteryWh * (drone.initialChargePct / 100)
     energyUsedWh += plan.energyUsedWh
     lastReturnSec = Math.max(lastReturnSec, plan.returnTimeSec)
     Object.assign(arrivals, plan.taskArrivalsSec)

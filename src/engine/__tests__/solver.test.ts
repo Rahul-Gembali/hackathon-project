@@ -45,8 +45,8 @@ describe('Highwater', () => {
     const tasks = [{ ...highwater.tasks[0], coord: { x: x + 5, y } }]
     const priorPlan = solveMission({ mode: 'kestrel', drones: [drone], tasks, noFlyZones: [] })
     const noFlyZones = [{ id: 'detour', label: 'Detour', active: true, xMin: x + 2, xMax: x + 2, yMin: y, yMax: y }]
-    const replan = (initialChargePct: number) => solveMission({ mode: 'kestrel', tasks, noFlyZones,
-      drones: [{ ...drone, initialChargePct }], priorPlan, pauseTimeSec: 40 })
+    const replan = (chargePct: number) => solveMission({ mode: 'kestrel', tasks, noFlyZones,
+      drones: [drone], priorPlan, pauseTimeSec: 40, chargeOverridesPct: { K02: chargePct } })
     // Six clear cells at 21 Wh/km cost 12.6 Wh in addition to the 15 Wh reserve.
     expect(() => replan(27)).toThrowError(ReplanInfeasibleError)
     expect(() => replan(27)).toThrowError(expect.objectContaining({ failure: expect.objectContaining({
@@ -114,7 +114,7 @@ it.each([highwater, clinic, dam, squall, drained])('compares both planners on $t
   if (scenario.id === 'squall') expect(kestrel.metrics.score).toBeGreaterThan(greedy.metrics.score)
 })
 
-it('preserves completed scans and resumes at rounded pause positions', () => {
+it('preserves completed scans and resumes at the exact pause positions', () => {
   const priorPlan = plan(highwater)
   const result = solveMission({ ...highwater, mode: 'kestrel', noFlyZones: clinic.noFlyZones,
     pauseTimeSec: 120, priorPlan })
@@ -127,7 +127,8 @@ it('preserves completed scans and resumes at rounded pause positions', () => {
     const segments = result.dronePlans[d.id].segments
     expect(segments.filter(s => s.endSec <= 120)).toEqual(old.segments
       .filter(s => s.startSec < 120).map(s => s.endSec <= 120 ? s : { ...s, endSec: 120, to: { x, y } }))
-    expect(segments.find(s => s.startSec === 120)?.from).toEqual({ x: Math.round(x), y: Math.round(y) })
+    expect(segments.find(s => s.startSec === 120)?.from).toEqual({ x, y })
+    expect(getDronePositionAtTime(result.dronePlans[d.id], d.depot, 120)).toEqual({ x, y })
   }
 })
 

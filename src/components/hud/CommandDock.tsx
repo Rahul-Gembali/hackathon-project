@@ -11,6 +11,7 @@ import {
 import { formatClockMMSS } from '../../state/diff';
 import {
   getActivePlan,
+  getDroneChargePct,
   missionStore,
   useMissionStore,
 } from '../../state/missionStore';
@@ -30,7 +31,9 @@ const SPEEDS = [1, 5, 10] as const;
 export function CommandDock() {
   const activeTool = useMissionStore((s) => s.activeTool);
   const taskDraft = useMissionStore((s) => s.taskDraft);
-  const drones = useMissionStore((s) => s.drones);
+  const drones = useMissionStore((s) => s.activeTool === 'battery'
+    ? s.drones.map(drone => ({ ...drone, chargePct: Math.floor(getDroneChargePct(s, drone) + 1e-8) }))
+    : []);
   const isDirty = useMissionStore((s) => s.isDirty);
   const hasReplanError = useMissionStore((s) => s.replanError !== null);
   const dirtyHints = useMissionStore((s) => s.dirtyHints);
@@ -128,7 +131,7 @@ export function CommandDock() {
         <div id="fleet-charge-panel" className="pointer-events-auto w-full max-w-[420px] rounded-xl border border-[#DCD8CC] bg-[#F6F5F0]/96 p-3 text-[#141517] shadow-[0_8px_24px_rgba(20,21,23,0.10)] backdrop-blur-md">
           <div className="mb-2 flex items-center justify-between">
             <span className="font-mono text-[10px] font-semibold tracking-[0.05em] text-[#141517]/60 uppercase">
-              Starting fleet charge (15%–100%)
+              {playback.currentTimeSec > 0 ? 'Fleet charge at pause' : 'Starting fleet charge'} (15%–100%)
             </span>
             <span className="font-mono text-[10px] text-[#141517]/50">
               or tap a drone
@@ -148,14 +151,14 @@ export function CommandDock() {
                   <span
                     className={cn(
                       'font-semibold',
-                      drone.initialChargePct <= 32 ? 'text-[#D92D20]' : 'text-[#141517]/80',
+                      drone.chargePct <= 32 ? 'text-[#D92D20]' : 'text-[#141517]/80',
                     )}
                   >
-                    {drone.initialChargePct}%
+                    {drone.chargePct}%
                   </span>
                 </div>
                 <Slider.Root
-                  value={[drone.initialChargePct]}
+                  value={[drone.chargePct]}
                   min={15}
                   max={100}
                   step={1}
@@ -168,7 +171,7 @@ export function CommandDock() {
                     <Slider.Range
                       className="absolute h-full"
                       style={{
-                        backgroundColor: drone.initialChargePct <= 32 ? '#D92D20' : drone.color,
+                        backgroundColor: drone.chargePct <= 32 ? '#D92D20' : drone.color,
                       }}
                     />
                   </Slider.Track>

@@ -3,7 +3,8 @@ import type { DroneId, DronePlan, DroneSpec, GridCoord, MissionPlanResult, Missi
   NoFlyZone, PlannerMode, UnassignedTask, WaypointSegment } from '../types/kestrel'
 import { findPathAStar, isCellBlocked } from './astar'
 import { getDronePositionAtTime, resolveConflicts } from './deconfliction'
-import { evaluatePlanMetrics, simulateDroneRoute, type FrozenDroneState, type Plans } from './scoring'
+import { chargePctAtTime, evaluatePlanMetrics, flightDistanceM, getChargeSnapshots, remainingChargeWh,
+  segmentEnergyWh, simulateDroneRoute, type FrozenDroneState, type Plans } from './scoring'
 
 export interface SolveMissionInput {
   mode: PlannerMode
@@ -12,6 +13,7 @@ export interface SolveMissionInput {
   noFlyZones: NoFlyZone[]
   pauseTimeSec?: number
   priorPlan?: MissionPlanResult | null
+  chargeOverridesPct?: Partial<Record<DroneId, number>>
 }
 
 export interface ReplanFailure {
@@ -31,7 +33,7 @@ export class ReplanInfeasibleError extends Error {
 }
 
 function returnFailure(drone: DroneSpec, reason: ReplanFailure['reason'], pauseTimeSec: number,
-  start: GridCoord, zones: NoFlyZone[], cache: Map<string, GridCoord[] | null>): ReplanFailure {
+  start: GridCoord, position: GridCoord, zones: NoFlyZone[], cache: Map<string, GridCoord[] | null>): ReplanFailure {
   const { id: droneId, depot } = drone
   const blockingZoneIds = zones.filter(zone => zone.active && isCellBlocked(depot, [zone])).map(zone => zone.id)
   if (reason === 'blocked_by_closure') {
@@ -46,11 +48,12 @@ function returnFailure(drone: DroneSpec, reason: ReplanFailure['reason'], pauseT
     message: `${droneId} cannot reach depot with the required ${reservePct}% reserve.` }
   if (blockingZoneIds.length) return failure
 
-  // Use the same rounded pause cell and cached route as the return simulation.
+  // Include the link from the exact pause position to the first grid cell.
   const path = findPathAStar(start, depot, zones, cache)
   const cells = path ? path.length - 1 : Math.hypot(start.x - depot.x, start.y - depot.y)
-  const flightPct = cells * CELL_SIZE_M * drone.burnWhPerKm * 100 / (1000 * drone.batteryWh)
-  const required = Math.ceil(reservePct + flightPct)
+  const distanceM = cells * CELL_SIZE_M + flightDistanceM(position, start)
+  const flightPct = distanceM * drone.burnWhPerKm * 100 / (1000 * drone.batteryWh)
+  const required = Math.ceil(reservePct + flightPct - 1e-9)
   if (required > reservePct && required <= 100) {
     failure.minReturnChargePct = required
     failure.message = `${droneId} is airborne and needs at least ${required}% charge to reach depot with ${reservePct}% reserve.`
@@ -58,12 +61,12 @@ function returnFailure(drone: DroneSpec, reason: ReplanFailure['reason'], pauseT
   return failure
 }
 
-function freeze(drone: DroneSpec, plan: DronePlan, pause: number): FrozenDroneState {
+function freeze(drone: DroneSpec, plan: DronePlan, pause: number, overridePct: number | undefined): FrozenDroneState {
   const position = getDronePositionAtTime(plan, drone.depot, pause)
   const startCoord = { x: Math.round(position.x), y: Math.round(position.y) }
   const priorSegments: WaypointSegment[] = []
   const priorWaypoints = [drone.depot]
-  let priorDistanceM = 0, scanEnergy = 0
+  let priorDistanceM = 0, priorEnergyUsedWh = 0
   for (const segment of plan.segments) {
     if (segment.startSec >= pause) break
     const s = segment.endSec <= pause ? segment : { ...segment, to: position, endSec: pause }
@@ -71,24 +74,32 @@ function freeze(drone: DroneSpec, plan: DronePlan, pause: number): FrozenDroneSt
     const dx = s.to.x - s.from.x, dy = s.to.y - s.from.y
     const cells = Math.hypot(dx, dy)
     priorDistanceM += cells * CELL_SIZE_M
-    for (let i = 1; i <= cells; i++) {
+    priorEnergyUsedWh += segmentEnergyWh(drone, s)
+    for (let i = 1; i < cells; i++) {
       priorWaypoints.push({ x: s.from.x + Math.sign(dx) * i, y: s.from.y + Math.sign(dy) * i })
     }
-    if (s.kind === 'scan') scanEnergy += drone.scanWh * (s.endSec - s.startSec) / SCAN_DWELL_SEC
+    if (cells > 0) priorWaypoints.push(s.to)
   }
   const completedTaskIds = plan.taskIds.filter(id => plan.taskArrivalsSec[id] + SCAN_DWELL_SEC <= pause)
   const completedArrivalsSec = Object.fromEntries(completedTaskIds.map(id => [id, plan.taskArrivalsSec[id]]))
-  const priorEnergyUsedWh = priorDistanceM / 1000 * drone.burnWhPerKm + scanEnergy
-  const simulatedWh = plan.returnChargePct / 100 * drone.batteryWh + plan.energyUsedWh - priorEnergyUsedWh
-  return { droneId: drone.id, startCoord, startTimeSec: pause, priorDistanceM, priorEnergyUsedWh,
-    priorSegments, priorWaypoints, completedTaskIds, completedArrivalsSec,
-    remainingWh: Math.min(simulatedWh, drone.batteryWh * drone.initialChargePct / 100) }
+  const chargeSnapshots = getChargeSnapshots(drone, plan).filter(item =>
+    item.timeSec < pause || (item.timeSec === pause && overridePct === undefined))
+  const remainingWh = overridePct === undefined ? remainingChargeWh(drone, plan, pause, priorEnergyUsedWh) :
+    drone.batteryWh * (overridePct / 100)
+  if (overridePct !== undefined) chargeSnapshots.push({ timeSec: pause, remainingWh, energyUsedWh: priorEnergyUsedWh })
+  return { droneId: drone.id, position, startCoord, startTimeSec: pause, priorDistanceM, priorEnergyUsedWh,
+    priorSegments, priorWaypoints, completedTaskIds, completedArrivalsSec, chargeSnapshots, remainingWh }
 }
 
 export function solveMission(input: SolveMissionInput): MissionPlanResult {
   const t0 = performance.now()
-  const { tasks, mode, noFlyZones, pauseTimeSec = 0, priorPlan } = input
-  const drones = [...input.drones].sort((a, b) => a.id.localeCompare(b.id))
+  const { tasks, mode, noFlyZones, pauseTimeSec = 0, priorPlan, chargeOverridesPct = {} } = input
+  const drones = [...input.drones].sort((a, b) => a.id.localeCompare(b.id)).map(drone => {
+    if (pauseTimeSec > 0 && priorPlan) return drone
+    const startingChargePct = priorPlan ? chargePctAtTime(drone, priorPlan.dronePlans[drone.id], 0) : drone.initialChargePct
+    const initialChargePct = chargeOverridesPct[drone.id] ?? startingChargePct
+    return { ...drone, initialChargePct }
+  })
   const taskMap = new Map(tasks.map(t => [t.id, t]))
   const cache = new Map<string, GridCoord[] | null>()
   const frozen = new Map<DroneId, FrozenDroneState>()
@@ -102,7 +113,7 @@ export function solveMission(input: SolveMissionInput): MissionPlanResult {
   }
   for (const d of drones) {
     if (pauseTimeSec > 0 && priorPlan) {
-      const state = freeze(d, priorPlan.dronePlans[d.id], pauseTimeSec)
+      const state = freeze(d, priorPlan.dronePlans[d.id], pauseTimeSec, chargeOverridesPct[d.id])
       frozen.set(d.id, state)
       state.completedTaskIds.forEach(id => completed.add(id))
     }
@@ -111,8 +122,9 @@ export function solveMission(input: SolveMissionInput): MissionPlanResult {
       if (base.reason !== 'blocked_by_closure' && base.reason !== 'insufficient_battery_reserve') {
         throw new Error(`${d.id} cannot return to depot: ${base.reason}`)
       }
-      const start = frozen.get(d.id)?.startCoord ?? d.depot
-      throw new ReplanInfeasibleError(returnFailure(d, base.reason, pauseTimeSec, start, noFlyZones, cache))
+      const state = frozen.get(d.id)
+      throw new ReplanInfeasibleError(returnFailure(d, base.reason, pauseTimeSec,
+        state?.startCoord ?? d.depot, state?.position ?? d.depot, noFlyZones, cache))
     }
     plans[d.id] = base.plan
   }

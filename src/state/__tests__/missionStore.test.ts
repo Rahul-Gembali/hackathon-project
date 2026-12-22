@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
+import { isCellBlocked } from '../../engine/astar'
+import { getDronePositionAtTime } from '../../engine/deconfliction'
 import { SCENARIOS } from '../../data/scenarios'
 import { computePlanDiff, formatClockMMSS, formatSignedDelta } from '../diff'
-import { createMissionStore, getActiveDiff, getActivePlan, getCompletedTaskIdsAtTime,
+import { createMissionStore, getActiveDiff, getActivePlan, getCompletedTaskIdsAtTime, getDroneChargePct,
   getPriorPlanForActiveMode } from '../missionStore'
 
 describe('mission store', () => {
@@ -86,10 +88,45 @@ describe('mission store', () => {
     store.runScenarioProof()
     const state = store.getState()
     expect(state.drones.find(drone => drone.id === 'K02')?.initialChargePct).toBe(32)
+    expect(state.kestrelPlan.dronePlans.K02.returnChargePct).toBeCloseTo(20)
     expect(state.selectedEntity).toEqual({ kind: 'task', id: 'sq-ferry' })
     expect(getActiveDiff(state).rows.find(item => item.taskId === 'sq-ferry')).toMatchObject({
       status: 'handoff', beforeDroneId: 'K02', afterDroneId: 'K04',
     })
+  })
+
+  it('replans both modes from the paused Greedy flight outside the Highwater river closure', () => {
+    const store = createMissionStore()
+    store.setPlannerMode('greedy')
+    store.scrubTo(150)
+    const before = store.getState()
+    const zone = { xMin: 18, xMax: 22, yMin: 6, yMax: 10 }
+    store.addNoFlyZone(zone)
+    const zones = store.getState().noFlyZones
+    const k01 = before.drones.find(drone => drone.id === 'K01')!
+    const atPause = (plan: typeof before.kestrelPlan) => getDronePositionAtTime(plan.dronePlans.K01, k01.depot, 150)
+    expect(atPause(before.greedyPlan)).toEqual(k01.depot)
+    expect(isCellBlocked(atPause(before.kestrelPlan), zones)).toBe(true)
+
+    store.replanFleet()
+    const after = store.getState()
+    expect(after).toMatchObject({ activeMode: 'greedy', isDirty: false, replanError: null,
+      planRevision: before.planRevision + 1, playback: { currentTimeSec: 150, isPlaying: false } })
+    for (const plan of [after.kestrelPlan, after.greedyPlan]) {
+      for (const drone of before.drones) {
+        const position = (p: typeof plan, time: number) => getDronePositionAtTime(p.dronePlans[drone.id], drone.depot, time)
+        expect(position(plan, 150)).toEqual(position(before.greedyPlan, 150))
+        const past = position(before.greedyPlan, 149)
+        expect(position(plan, 149).x).toBeCloseTo(past.x)
+        expect(position(plan, 149).y).toBeCloseTo(past.y)
+        expect(plan.dronePlans[drone.id].returnChargePct).toBeGreaterThanOrEqual(15)
+      }
+      const route = plan.dronePlans.K01
+      for (let time = 150; time < route.returnTimeSec; time++) {
+        expect(isCellBlocked(getDronePositionAtTime(route, k01.depot, time), zones)).toBe(false)
+      }
+    }
+    expect(after.beforeGreedyPlan).toBe(before.greedyPlan)
   })
 
   it('pauses edits and preserves completed South levee scans in both plans', () => {
@@ -251,6 +288,49 @@ describe('Highwater mid-mission replan recovery', () => {
     }
     store.setPlaying(true)
     expect(store.getState().playback.isPlaying).toBe(true)
+  })
+
+  it('accepts a full mid-flight charge after the 22% recovery and spends it on remaining work', () => {
+    const store = createMissionStore()
+    const k02 = () => store.getState().drones.find(drone => drone.id === 'K02')!
+    store.scrubTo(70)
+    store.setDroneBattery('K02', 15)
+    store.replanFleet()
+    expect(store.getState().replanError).toMatchObject({
+      droneId: 'K02', pauseTimeSec: 70, reason: 'insufficient_battery_reserve', minReturnChargePct: 22,
+    })
+    store.applyReplanRecovery()
+    const recovered = store.getState()
+    const returnOnly = recovered.kestrelPlan.dronePlans.K02
+    expect(returnOnly.taskIds).toEqual([])
+    expect(returnOnly.returnChargePct).toBeGreaterThanOrEqual(15)
+    expect(getDroneChargePct(recovered, k02())).toBeCloseTo(22)
+
+    store.setDroneBattery('K02', 100)
+    store.replanFleet()
+    const charged = store.getState()
+    expect(charged).toMatchObject({ replanError: null, isDirty: false,
+      pendingChargePct: {}, playback: { currentTimeSec: 70, isPlaying: false } })
+    for (const plan of [charged.kestrelPlan, charged.greedyPlan]) {
+      expect(plan.dronePlans.K02.taskIds.length).toBeGreaterThan(0)
+      expect(plan.dronePlans.K02.returnChargePct).toBeGreaterThan(returnOnly.returnChargePct)
+      expect(plan.dronePlans.K02.chargeSnapshots?.filter(snapshot => snapshot.timeSec === 70)).toEqual([
+        { timeSec: 70, remainingWh: 200, energyUsedWh: 13.125 },
+      ])
+    }
+    expect(getDroneChargePct(charged, k02())).toBeCloseTo(100)
+
+    // A route edit later in the flight carries the remaining charge forward.
+    store.scrubTo(75)
+    const before = getDroneChargePct(store.getState(), k02())
+    expect(before).toBeLessThan(100)
+    store.setTaskPriority('hw-school', 'P2')
+    store.replanFleet()
+    expect(store.getState().replanError).toBeNull()
+    expect(getDroneChargePct(store.getState(), k02())).toBeCloseTo(before)
+    expect(store.getState().kestrelPlan.dronePlans.K02.chargeSnapshots).toHaveLength(2)
+    store.scrubTo(65)
+    expect(getDroneChargePct(store.getState(), k02())).toBeCloseTo(93.90625)
   })
 
   it.each(['closure', 'battery'])('discards all pending edits after a %s failure at the current time', cause => {

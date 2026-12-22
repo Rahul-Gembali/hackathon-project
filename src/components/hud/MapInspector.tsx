@@ -8,6 +8,7 @@ import {
   getActiveDiff,
   getActivePlan,
   getCompletedTaskIdsAtTime,
+  getDroneChargePct,
   missionStore,
   useMissionStore,
 } from '../../state/missionStore';
@@ -64,10 +65,14 @@ export function MapInspector({ anchor }: MapInspectorProps) {
   const isCompletedTask = useMissionStore((s) => {
     if (s.selectedEntity?.kind !== 'task') return false;
     const completed = getCompletedTaskIdsAtTime(getActivePlan(s), s.playback.currentTimeSec);
-    return completed.has(s.selectedEntity.id) ||
-      getCompletedTaskIdsAtTime(s.kestrelPlan, s.playback.currentTimeSec).has(s.selectedEntity.id);
+    return completed.has(s.selectedEntity.id);
   });
 
+  const chargePct = useMissionStore((s) => {
+    const selected = s.selectedEntity;
+    const drone = selected?.kind === 'drone' && s.drones.find(item => item.id === selected.id);
+    return drone ? Math.floor(getDroneChargePct(s, drone) + 1e-8) : 0;
+  });
   const viewport = useViewportSize();
   const isDesktop = viewport.w >= 768;
 
@@ -285,22 +290,22 @@ export function MapInspector({ anchor }: MapInspectorProps) {
           {/* Live Battery Slider */}
           <div className="rounded-lg border border-[#DCD8CC] bg-[#FFFFFF]/80 px-2.5 py-2">
             <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-              <span className="text-[#141517]/65">Starting battery</span>
+              <span className="text-[#141517]/65">{currentTimeSec > 0 ? 'Charge at pause' : 'Starting battery'}</span>
               <span
                 className={cn(
                   'font-semibold',
-                  drone.initialChargePct <= 32 ? 'text-[#D92D20]' : 'text-[#141517]',
+                  chargePct <= 32 ? 'text-[#D92D20]' : 'text-[#141517]',
                 )}
               >
-                {drone.initialChargePct}%
+                {chargePct}%
               </span>
             </div>
             <Slider.Root
-              value={[drone.initialChargePct]}
+              value={[chargePct]}
               min={15}
               max={100}
               step={1}
-              aria-label={`${drone.id} starting battery`}
+              aria-label={`${drone.id} battery charge percent`}
               onValueChange={([v]) => {
                 if (typeof v === 'number') missionStore.setDroneBattery(drone.id, v);
               }}
@@ -310,7 +315,7 @@ export function MapInspector({ anchor }: MapInspectorProps) {
                 <Slider.Range
                   className="absolute h-full"
                   style={{
-                    backgroundColor: drone.initialChargePct <= 32 ? '#D92D20' : drone.color,
+                    backgroundColor: chargePct <= 32 ? '#D92D20' : drone.color,
                   }}
                 />
               </Slider.Track>
