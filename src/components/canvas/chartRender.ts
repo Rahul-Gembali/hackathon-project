@@ -1034,7 +1034,11 @@ function drawConflictCaliper(
 
   const mx = (pa.x + pb.x) / 2;
   const my = (pa.y + pb.y) / 2;
-  drawPill(ctx, mx, my - 12, `${distM.toFixed(1)} m ${isClear ? 'CLEAR' : 'BREACH'}`, {
+  // Offset pill cleanly perpendicular to the caliper so it never covers drone tokens or conflict time tag
+  const offDist = len < 60 ? 58 : 42;
+  const labelX = len > 1 ? mx + (-dy / len) * offDist : mx - offDist;
+  const labelY = len > 1 ? my + (dx / len) * offDist - 12 : my - offDist;
+  drawPill(ctx, labelX, labelY, `${distM.toFixed(1)} m ${isClear ? 'CLEAR' : 'BREACH'}`, {
     bg: isClear ? PALETTE.ink : PALETTE.closure,
     fg: '#FFFFFF',
     font: `600 9.5px ${FONT_MONO}`,
@@ -1303,10 +1307,10 @@ function drawCartographicOverlays(ctx: CanvasRenderingContext2D, input: ChartRen
   const { transform, state, priorPlan } = input;
   const isMobile = transform.width < 640;
 
-  // 1. Aeronautical 1 km scale bar in bottom-left margin (above future dock)
+  // 1. Aeronautical 1 km scale bar in bottom-left margin (above CommandDock on mobile & desktop)
   const barPx = transform.scale * 10;
   const barX = isMobile ? 16 : 24;
-  const barY = transform.height - (isMobile ? 96 : 86);
+  const barY = transform.height - (isMobile ? 132 : 86);
   const segW = barPx / 4;
 
   ctx.save();
