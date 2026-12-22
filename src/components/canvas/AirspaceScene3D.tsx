@@ -6,6 +6,7 @@ import {
   useState,
 } from 'react';
 import * as THREE from 'three';
+import { ArrowLeft } from 'lucide-react';
 import { buildSurroundings } from './ValleySurroundings';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
@@ -575,7 +576,10 @@ function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: T
   };
   const reserved = [...tasks.map(t => t.coord), ...scenario.drones.map(d => d.depot)]
     .map(p => gridToWorld(p.x, p.y));
+  const pump = tasks.find(task => task.id === 'hw-pump');
+  const pumpYard = pump && gridToWorld(pump.coord.x, pump.coord.y).add(new THREE.Vector3(-0.75, 0, -0.42));
   const available = (x: number, z: number, margin: number) => {
+    if (pumpYard && Math.abs(x - pumpYard.x) < 1.54 + margin && Math.abs(z - pumpYard.z) < 0.94 + margin) return false;
     const p = basin.point(x, z);
     return (p.y < basin.left(p.x) - margin || p.y > basin.right(p.x) + margin)
       && reserved.every(r => Math.hypot(x - r.x, z - r.z) > margin + 0.82);
@@ -681,7 +685,7 @@ function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: T
 
 // Local forward is -Z. Navigation lights stay on the craft's port and starboard sides.
 class DroneModel3D extends THREE.Group {
-  private rotors: THREE.Mesh[] = [];
+  private rotors: { rotor: THREE.Group; disc: THREE.Mesh }[] = [];
   private lights: THREE.Mesh[] = [];
   private heading = 0;
 
@@ -702,32 +706,78 @@ class DroneModel3D extends THREE.Group {
     this.add(body);
     const accent = id === 'K01' || id === 'K03' ? '#FF502B' : '#124DCE';
     const graphite = '#1E2931', white = '#FFF9E9';
-    parts.add('box', white, 0, 0.21, 0.04, 0.57, 0.13, 1.04);
-    parts.add('box', livery, 0, 0.29, 0.12, 0.43, 0.04, 0.63);
+    const shell = new THREE.Mesh(new RoundedBoxGeometry(0.71, 0.24, 1.17, 4, 0.115),
+      new THREE.MeshStandardMaterial({ color: white, roughness: 0.32, metalness: 0.06 }));
+    shell.position.set(0, 0.205, 0.044);
+    shell.castShadow = true;
+    this.add(shell);
+    for (const side of [-1, 1]) for (let i = 0; i < 5; i++) {
+      parts.add('box', '#63777F', side * 0.357, 0.119, 0.19 + i * 0.067, 0.12, 0.036, 0.025, 0, side * 0.16);
+    }
+    for (const side of [-1, 1]) {
+      parts.add('box', '#637073', side * 0.282, 0.323, 0.17, 0.028, 0.022, 0.54);
+      parts.add('box', '#E5B64C', side * 0.31, 0.034, 0.638, 0.099, 0.093, 0.055);
+    }
+    parts.add('box', livery, 0, 0.332, 0.12, 0.43, 0.04, 0.63);
     parts.add('box', accent, 0, 0.23, -0.48, 0.62, 0.1, 0.19);
-    const blade = new THREE.BoxGeometry(1.19, 0.026, 0.087);
-    const blur = new THREE.MeshBasicMaterial({ color: '#2D414D', transparent: true, opacity: 0.26,
+    const bladeShape = new THREE.Shape();
+    bladeShape.moveTo(0.06, -0.045);
+    bladeShape.quadraticCurveTo(0.26, -0.096, 0.49, -0.054);
+    bladeShape.quadraticCurveTo(0.59, -0.033, 0.61, 0.022);
+    bladeShape.quadraticCurveTo(0.42, 0.074, 0.06, 0.032);
+    bladeShape.closePath();
+    const blade = new THREE.ExtrudeGeometry(bladeShape, {
+      depth: 0.018, bevelThickness: 0.005, bevelSize: 0.005, bevelSegments: 1, curveSegments: 6,
+    });
+    blade.rotateX(-Math.PI / 2);
+    const bladeMat = new THREE.MeshStandardMaterial({ color: '#303A41', roughness: 0.45 });
+    const tipMat = new THREE.MeshStandardMaterial({ color: '#F6C554', roughness: 0.5 });
+    const tip = new THREE.BoxGeometry(0.075, 0.023, 0.072);
+    const blur = new THREE.MeshBasicMaterial({ color: '#304A53', transparent: true, opacity: 0.15,
       depthWrite: false, side: THREE.DoubleSide });
     for (const side of [-1, 1]) {
       parts.add('box', graphite, side * 0.35, -0.33, 0.04, 0.066, 0.35, 0.078, 0, 0, side * 0.28);
       parts.add('box', graphite, side * 0.4, -0.49, 0.04, 0.08, 0.065, 0.82);
+      parts.add('box', '#59666A', side * 0.353, -0.42, 0.12, 0.07, 0.08, 0.58);
       for (const end of [-1, 1]) {
         const x = side * 0.97, z = end * 0.83;
-        parts.add('box', graphite, x * 0.56, 0.04, z * 0.56, 1.15, 0.13, 0.16, 0, -side * end * 0.71);
-        parts.add('box', accent, x * 0.69, 0.11, z * 0.69, 0.3, 0.045, 0.17, 0, -side * end * 0.71);
-        parts.add('round', graphite, x, 0.07, z, 0.32, 0.28, 0.32);
-        parts.add('round', '#B7BFC4', x, 0.21, z, 0.27, 0.12, 0.27);
-        parts.add('round', accent, x, 0.32, z, 0.14, 0.09, 0.14);
-        const rotor = new THREE.Mesh(blade, new THREE.MeshBasicMaterial({ color: graphite, transparent: true, opacity: 0.68 }));
-        rotor.position.set(x, 0.29, z);
+        const yaw = -side * end * 0.71;
+        parts.add('box', graphite, x * 0.56, 0.04, z * 0.56, 1.15, 0.13, 0.17, 0, yaw);
+        parts.add('box', '#586673', x * 0.55, -0.045, z * 0.55, 1.09, 0.038, 0.09, 0, yaw);
+        parts.add('box', accent, x * 0.69, 0.12, z * 0.69, 0.36, 0.055, 0.195, 0, yaw);
+        parts.add('round', graphite, x, 0.078, z, 0.34, 0.26, 0.34);
+        parts.add('round', '#A8B3B7', x, 0.195, z, 0.275, 0.095, 0.275);
+        parts.add('round', '#AC7849', x, 0.047, z, 0.302, 0.062, 0.302);
+        parts.add('round', '#263945', x, 0.248, z, 0.22, 0.038, 0.22);
+        parts.add('round', accent, x, 0.31, z, 0.132, 0.1, 0.132);
+        for (const offset of [-0.075, 0.075]) {
+          parts.add('round', '#ECEDE0', x + offset, 0.26, z + offset, 0.024, 0.02, 0.024);
+        }
+        const rotor = new THREE.Group();
+        rotor.position.set(x, 0.288, z);
+        for (const angle of [0, Math.PI]) {
+          const propeller = new THREE.Mesh(blade, bladeMat);
+          propeller.rotation.y = angle;
+          propeller.castShadow = true;
+          const marker = new THREE.Mesh(tip, tipMat);
+          marker.position.set(0.547, 0.023, 0.008);
+          propeller.add(marker);
+          rotor.add(propeller);
+        }
         const disc = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.61, 36), blur);
         disc.rotation.x = -Math.PI / 2;
         rotor.add(disc);
-        this.rotors.push(rotor);
+        this.rotors.push({ rotor, disc });
         this.add(rotor);
       }
     }
-    parts.add('round', '#5096C2', 0, 0, -0.67, 0.19, 0.1, 0.19, Math.PI / 2);
+    parts.add('round', '#252F38', 0, -0.038, -0.68, 0.25, 0.14, 0.25, Math.PI / 2);
+    parts.add('round', '#738C96', 0, -0.038, -0.762, 0.178, 0.04, 0.178, Math.PI / 2);
+    parts.add('round', '#295775', 0, -0.038, -0.796, 0.128, 0.035, 0.128, Math.PI / 2);
+    parts.add('ball', '#8ED2E3', -0.022, -0.008, -0.817, 0.042, 0.025, 0.019);
+    plaque(this, id, 0, 0.357, 0.2, 0.29);
+    const serial = this.children.at(-1)!;
+    serial.rotation.x = -Math.PI / 2;
     if (id === 'K01') {
       parts.add('ball', '#394551', 0, -0.31, -0.46, 0.58, 0.48, 0.52);
       for (const side of [-1, 1]) parts.add('round', side === 1 ? '#FFA44F' : '#577ABB',
@@ -752,7 +802,16 @@ class DroneModel3D extends THREE.Group {
     this.rotation.y = this.heading;
   }
 
-  fly(vx: number, vz: number, seconds: number, dt: number, reduced: boolean) {
+  rotorCenter(index: number) {
+    return this.rotors[index]?.rotor.getWorldPosition(new THREE.Vector3()) ?? null;
+  }
+
+  rotorAt(point: THREE.Vector3) {
+    return this.rotors.findIndex(({ rotor }) =>
+      rotor.getWorldPosition(new THREE.Vector3()).distanceTo(point) < 0.39);
+  }
+
+  fly(vx: number, vz: number, seconds: number, dt: number, reduced: boolean, inspecting: boolean) {
     const moving = Math.hypot(vx, vz) > 0.001;
     if (moving) this.heading = Math.atan2(-vx, -vz);
     const delta = this.heading - this.rotation.y;
@@ -761,8 +820,9 @@ class DroneModel3D extends THREE.Group {
     this.rotation.y += turn * weight;
     this.rotation.x += ((moving && !reduced ? -0.12 : 0) - this.rotation.x) * weight;
     this.rotation.z += ((reduced ? 0 : clamp(turn, -0.35, 0.35)) - this.rotation.z) * weight;
-    this.rotors.forEach((rotor, i) => {
-      rotor.rotation.y = i * 0.93 + (reduced ? 0 : seconds * (i === 1 || i === 2 ? -42 : 42));
+    this.rotors.forEach(({ rotor, disc }, i) => {
+      rotor.rotation.y = i * 0.93 + (reduced || inspecting ? 0 : seconds * (i === 1 || i === 2 ? -42 : 42));
+      disc.visible = !reduced && !inspecting;
     });
     this.lights.forEach((led, i) => {
       led.visible = reduced || seconds % 1.45 < (i === 2 ? 0.15 : 0.98);
@@ -1110,6 +1170,63 @@ function createSiteMiniature(task: MissionTask): THREE.Group {
     const tip = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 12), accentMat);
     tip.position.y = 1.56;
     group.add(tip);
+  } else if (task.id === 'hw-pump') {
+    const parts = new ModelParts();
+    // The intake basin sits below the coping, with a separate hit target for inspection.
+    parts.add('box', '#ABAD9D', -0.78, 0.07, 0.19, 2.61, 0.14, 1.51);
+    parts.add('box', '#485653', 0, 0.49, 0, 1.05, 0.78, 0.91);
+    parts.add('box', '#E8D9BD', 0, 0.54, 0, 1.08, 0.63, 0.95);
+    parts.add('roof', '#587D7A', 0, 1.02, 0, 1.3, 0.34, 1.15);
+    parts.add('box', '#365754', 0, 1.18, 0, 1.32, 0.036, 0.039);
+    for (const side of [-1, 1]) {
+      for (let i = -6; i <= 6; i++) {
+        parts.add('box', '#71958D', i * 0.094, 1.022, side * 0.29, 0.018, 0.029, 0.62, side * 0.52);
+      }
+      parts.add('box', '#32505A', side * 0.33, 0.62, 0, 0.25, 0.28, 0.966);
+      parts.add('box', '#EEE6D7', side * 0.33, 0.62, 0, 0.028, 0.28, 0.99);
+      parts.add('box', '#A6A18E', side * 0.33, 0.475, 0, 0.28, 0.04, 1.01);
+    }
+    parts.add('box', '#536459', 0, 0.4, 0.487, 0.27, 0.51, 0.036);
+    parts.add('box', '#E5BB5D', 0.078, 0.42, 0.511, 0.038, 0.045, 0.025);
+    parts.add('box', '#C2BAA7', 0, 0.165, 0.62, 0.43, 0.08, 0.27);
+    for (const x of [-0.73, -1.99]) parts.add('box', '#E6E3D5', x, 0.22, 0.19, 0.12, 0.2, 1.31);
+    for (const z of [-0.41, 0.79]) parts.add('box', '#E6E3D5', -1.36, 0.22, z, 1.38, 0.2, 0.12);
+    for (const z of [-0.21, 0.08]) {
+      parts.add('round', '#568575', -0.76, 0.34, z, 0.122, 0.55, 0.122, 0, 0, Math.PI / 2);
+      parts.add('round', '#568575', -1.032, 0.246, z, 0.126, 0.21, 0.126);
+      parts.add('round', '#C6AC63', -0.85, 0.34, z, 0.154, 0.05, 0.154, 0, 0, Math.PI / 2);
+    }
+    // Safety handrail, overflow grate, and access ladder.
+    for (const x of [-0.8, -1.18, -1.58, -1.96]) {
+      parts.add('round', '#DDAD51', x, 0.46, -0.44, 0.035, 0.31, 0.035);
+      parts.add('box', '#466567', x, 0.255, 0.56, 0.028, 0.024, 0.29);
+    }
+    for (const y of [0.47, 0.61]) parts.add('box', '#E9BA5B', -1.38, y, -0.44, 1.22, 0.025, 0.03);
+    for (const z of [0.25, 0.49]) parts.add('round', '#627276', -1.86, 0.36, z, 0.032, 0.39, 0.032);
+    for (const y of [0.25, 0.34, 0.43, 0.52]) parts.add('box', '#9BACAE', -1.86, y, 0.37, 0.038, 0.023, 0.26);
+    parts.mount(group);
+    const texture = makeTexture(256, 256, ctx => {
+      const depth = ctx.createRadialGradient(128, 130, 28, 128, 130, 162);
+      depth.addColorStop(0, '#257A87');
+      depth.addColorStop(1, '#65C0BA');
+      ctx.fillStyle = depth;
+      ctx.fillRect(0, 0, 256, 256);
+      for (let z = 5; z < 256; z += 7) {
+        ctx.strokeStyle = z % 3 ? '#BDE8D330' : '#20546442';
+        ctx.beginPath();
+        for (let x = 0; x <= 256; x += 4) ctx.lineTo(x, z + 2.1 * Math.sin(x / 12 + z * 0.34));
+        ctx.stroke();
+      }
+    });
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(1.19, 1.13),
+      new THREE.MeshStandardMaterial({ map: texture, roughness: 0.24, metalness: 0.12 }));
+    water.rotation.x = -Math.PI / 2;
+    water.position.set(-1.36, 0.233, 0.19);
+    water.receiveShadow = true;
+    water.name = 'intake-pool';
+    group.add(water);
+    plaque(group, 'PUMP', 0, 0.81, 0.489, 0.31);
+    plaque(group, 'INTAKE', -1.34, 0.258, 0.853, 0.34);
   } else if (/pump|intake|switchyard|spillway|dam|culvert|fuel/.test(name)) {
     const parts = new ModelParts();
     const roof = name.includes('pump') ? '#B28350' : name.includes('intake') ? '#2D5A58' : '#4A7C7A';
@@ -1147,6 +1264,11 @@ function createSiteMiniature(task: MissionTask): THREE.Group {
     parts.mount(group);
   }
 
+  const bounds = new THREE.Box3().setFromObject(group);
+  const center = bounds.getCenter(new THREE.Vector3());
+  group.userData.focusHeight = center.y;
+  group.userData.focusRadius = task.id === 'hw-pump' ? 0.97 : Math.max(0.65, bounds.getSize(new THREE.Vector3()).length() * 0.48);
+  group.userData.task = task;
   return group;
 }
 
@@ -1253,6 +1375,7 @@ function sensorCodes(sensors: SensorType[]): string {
 }
 
 export interface AirspaceScene3DHandle {
+  showOverview: () => void;
   gridToClientPx: (coord: GridCoord) => { x: number; y: number } | null;
 }
 
@@ -1268,6 +1391,12 @@ export interface AirspaceScene3DProps {
   cameraMode: '3d' | 'top';
   onAnchorPositionChange?: (pos: { x: number; y: number } | null) => void;
 }
+
+const ROTOR_NAMES = ['Front left rotor', 'Rear left rotor', 'Front right rotor', 'Rear right rotor'];
+
+type Inspection =
+  | { kind: 'task'; id: string; name: string; part: 'site' | 'pool' }
+  | { kind: 'drone'; id: DroneId; name: string; part: 'drone' | number };
 
 interface DroneVisual {
   id: DroneId;
@@ -1290,6 +1419,9 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
     const containerRef = useRef<HTMLDivElement | null>(null);
     const overlayRef = useRef<HTMLDivElement | null>(null);
     const [cursor, setCursor] = useState('grab');
+    const [inspectionView, setInspectionView] = useState<Inspection | null>(null);
+    const inspectionActionRef = useRef<() => void>(() => {});
+    const inspectionPartRef = useRef<(part: string) => void>(() => {});
 
     const layersRef = useRef(layers);
     layersRef.current = layers;
@@ -1311,6 +1443,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
     const triggerCameraModeRef = useRef<(mode: '3d' | 'top') => void>(() => {});
 
     useImperativeHandle(ref, () => ({
+      showOverview: () => inspectionActionRef.current(),
       gridToClientPx(coord: GridCoord) {
         return projectFnRef.current(coord, 1.4);
       },
@@ -1356,7 +1489,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       scene.add(mist);
 
       // Camera
-      const camera = new THREE.PerspectiveCamera(38, 1.6, 0.5, 420);
+      const camera = new THREE.PerspectiveCamera(38, 1.6, 0.12, 420);
 
       // OrbitControls
       const controls = new OrbitControls(camera, renderer.domElement);
@@ -1397,24 +1530,38 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       controls.target.copy(initialPose.target);
       controls.update();
 
-      triggerCameraModeRef.current = (mode: '3d' | 'top') => {
-        const rect = container.getBoundingClientRect();
-        const targetPose = getPose(mode, rect.width || 1024, rect.height || 768);
+      let inspection: Inspection | null = null;
+      const previousFocus = new THREE.Vector3();
+      const focusDelta = new THREE.Vector3();
+      const cameraOffset = new THREE.Vector3();
+
+      const animateCamera = (pos: THREE.Vector3, target: THREE.Vector3) => {
         if (reducedMotion) {
           cameraAnimRef.current = null;
-          camera.position.copy(targetPose.pos);
-          controls.target.copy(targetPose.target);
+          camera.position.copy(pos);
+          controls.target.copy(target);
           controls.update();
           return;
         }
         cameraAnimRef.current = {
           startMs: performance.now(),
           fromPos: camera.position.clone(),
-          toPos: targetPose.pos,
+          toPos: pos,
           fromTarget: controls.target.clone(),
-          toTarget: targetPose.target,
+          toTarget: target,
         };
       };
+
+      const showOverview = (mode: '3d' | 'top') => {
+        const hadInspection = inspection !== null;
+        inspection = null;
+        setInspectionView(null);
+        if (hadInspection) missionStore.selectEntity(null);
+        const pose = getPose(mode, container.clientWidth, container.clientHeight);
+        animateCamera(pose.pos, pose.target);
+      };
+      triggerCameraModeRef.current = showOverview;
+      inspectionActionRef.current = () => showOverview(cameraModeRef.current);
 
       controls.addEventListener('start', () => {
         cameraAnimRef.current = null;
@@ -1551,6 +1698,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
 
       // Drone visuals keyed by ID
       const droneVisuals = new Map<DroneId, DroneVisual>();
+      const taskModels = new Map<string, THREE.Group>();
       let animatedTubes: AnimatedTube[] = [];
       let lastTerrainKey = '';
       let lastPlanRevision = -1;
@@ -1675,7 +1823,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           btn.innerHTML = `<span>${drone.id}</span><span class="rounded bg-white/15 px-1 text-[8px] font-medium">${sensorCodes(drone.sensors)}</span>`;
           btn.onclick = (e) => {
             e.stopPropagation();
-            missionStore.selectEntity({ kind: 'drone', id: drone.id });
+            inspectDrone(drone);
           };
           overlay.appendChild(btn);
           droneLabelEls.set(drone.id, btn);
@@ -1735,6 +1883,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
 
       const rebuildTasks = (tasks: MissionTask[]) => {
         disposeContents(tasksGroup, shadows);
+        taskModels.clear();
         const activeIds = new Set(tasks.map((t) => t.id));
         for (const [id, el] of taskLabelEls.entries()) {
           if (!activeIds.has(id)) {
@@ -1745,8 +1894,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         for (const task of tasks) {
           const mini = createSiteMiniature(task);
           mini.position.copy(gridToWorld(task.coord.x, task.coord.y, 0));
+          if (task.id === 'hw-pump') mini.position.z -= 0.61;
           mini.position.y = groundHeight(mini.position.x, mini.position.z);
           tasksGroup.add(mini);
+          taskModels.set(task.id, mini);
 
           if (!taskLabelEls.has(task.id)) {
             const btn = document.createElement('button');
@@ -1755,20 +1906,71 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
               'site-pin pointer-events-auto absolute left-0 top-0 flex flex-col items-center gap-0.5 cursor-pointer group focus:outline-none';
             btn.onclick = (e) => {
               e.stopPropagation();
-              const cur = missionStore.getState();
-              const alreadySelected =
-                cur.selectedEntity?.kind === 'task' && cur.selectedEntity.id === task.id;
-              if (alreadySelected || e.shiftKey) {
-                missionStore.cycleTaskPriority(task.id);
-              } else {
-                missionStore.selectEntity({ kind: 'task', id: task.id });
-              }
+              if (e.shiftKey) missionStore.cycleTaskPriority(task.id);
+              else inspectTask(taskModels.get(task.id)?.userData.task ?? task);
             };
             overlay.appendChild(btn);
             taskLabelEls.set(task.id, btn);
           }
         }
         lightMeshes(tasksGroup);
+      };
+
+      const focusCenter = (item: Inspection) => {
+        if (item.kind === 'task') {
+          const model = taskModels.get(item.id);
+          if (!model) return null;
+          if (item.part === 'pool') return model.position.clone().add(new THREE.Vector3(-1.36, 0.25, 0.19));
+          return model.position.clone().add(new THREE.Vector3(0, model.userData.focusHeight, 0));
+        }
+        const craft = droneVisuals.get(item.id)?.craft;
+        if (!craft) return null;
+        return item.part === 'drone' ? craft.position.clone() : craft.rotorCenter(item.part);
+      };
+
+      const frameInspection = (item: Inspection) => {
+        const center = focusCenter(item);
+        if (!center) return;
+        previousFocus.copy(center);
+        const radius = item.kind === 'task'
+          ? item.part === 'pool' ? 0.93 : taskModels.get(item.id)?.userData.focusRadius ?? 1
+          : item.part === 'drone' ? 1.64 : 0.67;
+        const portrait = camera.aspect < 0.86;
+        const distance = radius * Math.max(4.7, 3.75 / camera.aspect);
+        const offset = cameraOffset.subVectors(camera.position, controls.target);
+        const azimuth = Math.atan2(offset.x, offset.z);
+        const elevation = item.kind === 'task' && item.part === 'pool' ? 53 : 33;
+        const tilt = THREE.MathUtils.degToRad(elevation);
+        const direction = new THREE.Vector3(Math.sin(azimuth) * Math.cos(tilt), Math.sin(tilt),
+          Math.cos(azimuth) * Math.cos(tilt));
+        const target = center.clone();
+        if (portrait) target.y -= radius * 0.52;
+        controls.minDistance = 0.95;
+        animateCamera(center.addScaledVector(direction, distance), target);
+      };
+
+      const openInspection = (item: Inspection) => {
+        missionStore.selectEntity(item.kind === 'task'
+          ? { kind: 'task', id: item.id }
+          : { kind: 'drone', id: item.id });
+        if (missionStore.getState().activeTool !== 'inspect') return;
+        inspection = item;
+        setInspectionView(item);
+        frameInspection(item);
+      };
+
+      const inspectTask = (task: MissionTask, part: 'site' | 'pool' = 'site') =>
+        openInspection({ kind: 'task', id: task.id, name: task.name, part });
+
+      const inspectDrone = (drone: DroneSpec, part: 'drone' | number = 'drone') =>
+        openInspection({ kind: 'drone', id: drone.id, name: drone.id, part });
+
+      inspectionPartRef.current = (part) => {
+        if (inspection?.kind === 'task') {
+          openInspection({ ...inspection, part: part === 'pool' ? 'pool' : 'site' });
+        } else if (inspection?.kind === 'drone') {
+          openInspection({ ...inspection, part: part === 'drone' ? 'drone' : Number(part) });
+        }
       };
 
       const rebuildRoutes = (state: MissionStoreState) => {
@@ -1908,9 +2110,9 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       };
 
       const onPointerDown = (e: PointerEvent) => {
-        pointerDownClient = { x: e.clientX, y: e.clientY };
+        pointerDownClient = e.isPrimary ? { x: e.clientX, y: e.clientY } : null;
         const state = missionStore.getState();
-        if (state.activeTool === 'block_zone') {
+        if (state.activeTool === 'block_zone' && e.isPrimary && e.button === 0) {
           const cell = getTerrainGridFromEvent(e);
           if (cell) {
             controls.enabled = false;
@@ -1924,6 +2126,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       };
 
       const onPointerUp = (e: PointerEvent) => {
+        if (!e.isPrimary) return;
         const state = missionStore.getState();
         if (state.activeTool === 'block_zone' && dragStartCell) {
           controls.enabled = true;
@@ -1956,13 +2159,11 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           ? Math.hypot(e.clientX - pointerDownClient.x, e.clientY - pointerDownClient.y)
           : 999;
         pointerDownClient = null;
-        if (moved > 6) return;
+        if (moved > 6 || e.button !== 0) return;
 
         const cell = getTerrainGridFromEvent(e);
-        if (!cell) return;
-
         if (state.activeTool === 'add_task') {
-          missionStore.addTaskAt(cell);
+          if (cell) missionStore.addTaskAt(cell);
           return;
         }
 
@@ -1972,24 +2173,42 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           return;
         }
         for (const visual of droneVisuals.values()) {
-          if (raycaster.intersectObject(visual.craft, true).length) {
-            missionStore.selectEntity({ kind: 'drone', id: visual.id });
+          const hit = raycaster.intersectObject(visual.craft, true)[0];
+          if (hit) {
+            const drone = state.drones.find(item => item.id === visual.id);
+            if (drone) {
+              const rotor = inspection?.kind === 'drone' && inspection.id === drone.id
+                ? visual.craft.rotorAt(hit.point) : -1;
+              inspectDrone(drone, rotor >= 0 ? rotor : 'drone');
+            }
             return;
           }
         }
 
-        if (!layersRef.current.labels) {
-          const task = state.tasks.find(item => item.coord.x === cell.x && item.coord.y === cell.y);
-          if (task) {
-            missionStore.selectEntity({ kind: 'task', id: task.id });
-            return;
+        if (state.activeTool === 'inspect') {
+          const hit = raycaster.intersectObjects(tasksGroup.children, true)[0];
+          if (hit) {
+            let model: THREE.Object3D | null = hit.object;
+            while (model && !model.userData.task) model = model.parent;
+            if (model) {
+              inspectTask(model.userData.task as MissionTask, hit.object.name === 'intake-pool' ? 'pool' : 'site');
+              return;
+            }
+          }
+          // Preserve grid-based picking for small sites when labels are hidden.
+          if (cell && !layersRef.current.labels && !inspection) {
+            const task = state.tasks.find(item => item.coord.x === cell.x && item.coord.y === cell.y);
+            if (task) {
+              inspectTask(task);
+              return;
+            }
           }
         }
 
         // Check zone click
         for (let i = state.noFlyZones.length - 1; i >= 0; i--) {
           const z = state.noFlyZones[i];
-          if (z.active && pointInZone(cell, z)) {
+          if (cell && z.active && pointInZone(cell, z)) {
             missionStore.selectEntity({ kind: 'zone', id: z.id });
             return;
           }
@@ -2016,6 +2235,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         if (lastAspect === 0 || Math.abs(nextAspect - lastAspect) > 0.1 || (nextAspect < 0.86) !== (lastAspect < 0.86)) {
           cameraAnimRef.current = null;
           lastAspect = nextAspect;
+          if (inspection) {
+            frameInspection(inspection);
+            return;
+          }
           const pose = getPose(cameraModeRef.current, w, h);
           camera.position.copy(pose.pos);
           controls.target.copy(pose.target);
@@ -2092,9 +2315,35 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           rebuildRoutes(state);
         }
 
+        if (inspection && (state.selectedEntity?.kind !== inspection.kind || state.selectedEntity.id !== inspection.id)) {
+          // Keep a new selection (for example a closure) when leaving a close-up.
+          inspection = null;
+          setInspectionView(null);
+          const pose = getPose(cameraModeRef.current, container.clientWidth, container.clientHeight);
+          animateCamera(pose.pos, pose.target);
+        }
+        if (inspection?.kind === 'drone') {
+          const center = focusCenter(inspection);
+          if (center) {
+            focusDelta.subVectors(center, previousFocus);
+            previousFocus.copy(center);
+            controls.target.add(focusDelta);
+            camera.position.add(focusDelta);
+            const anim = cameraAnimRef.current;
+            if (anim) {
+              anim.fromPos.add(focusDelta);
+              anim.toPos.add(focusDelta);
+              anim.fromTarget.add(focusDelta);
+              anim.toTarget.add(focusDelta);
+            }
+          }
+        }
+        controls.minDistance = inspection ? 0.95 : 16;
+        routesGroup.visible = inspection === null;
+
         // Smooth camera mode easing
         // Keep low orbits above the ridges. The tabletop can be viewed nearer to edge-on.
-        controls.maxPolarAngle = layersRef.current.landscape ? THREE.MathUtils.degToRad(60) : Math.PI / 2.15;
+        controls.maxPolarAngle = inspection ? THREE.MathUtils.degToRad(82) : layersRef.current.landscape ? THREE.MathUtils.degToRad(60) : Math.PI / 2.15;
         if (cameraAnimRef.current) {
           const anim = cameraAnimRef.current;
           const raw = clamp((nowMs - anim.startMs) / 600, 0, 1);
@@ -2192,8 +2441,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const worldPos = gridToWorld(pos.x, pos.y, droneY);
 
           visual.craft.position.copy(worldPos);
-          visual.craft.fly(tel.vx, tel.vz, nowMs / 1000 + idx * 0.33, dt, reducedMotion);
+          const inspectingDrone = inspection?.kind === 'drone' && inspection.id === drone.id;
+          visual.craft.fly(tel.vx, tel.vz, nowMs / 1000 + idx * 0.33, dt, reducedMotion, inspectingDrone);
           visual.craft.scale.setScalar(rect.width < 520 ? 0.93 : 0.86);
+          visual.haloRing.visible = !inspectingDrone;
           visual.haloRing.position.set(worldPos.x, droneY - 0.72, worldPos.z);
           visual.shadowDisc.position.set(worldPos.x, groundHeight(worldPos.x, worldPos.z) + 0.04, worldPos.z);
           visual.shadowDisc.scale.setScalar(1 + bob * 0.35);
@@ -2230,7 +2481,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const labelEl = droneLabelEls.get(drone.id);
           if (labelEl) {
             const proj = projectWorldToContainer(worldPos);
-            if (labels && proj && proj.x > -40 && proj.x < rect.width + 40 && proj.y > -20 && proj.y < rect.height + 20) {
+            if (labels && !inspectingDrone && proj && proj.x > -40 && proj.x < rect.width + 40 && proj.y > -20 && proj.y < rect.height + 20) {
               labelEl.style.display = 'inline-flex';
               const sensorSpan = labelEl.querySelectorAll('span')[1];
               if (sensorSpan) (sensorSpan as HTMLElement).style.display = isCompactView ? 'none' : 'inline';
@@ -2254,7 +2505,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const el = taskLabelEls.get(task.id);
           if (!el) continue;
           const proj = projectWorldToContainer(gridToWorld(task.coord.x, task.coord.y, 1.35));
-          if (!labels || !proj || proj.x < -60 || proj.x > rect.width + 60 || proj.y < -40 || proj.y > rect.height + 40) {
+          if (!labels || (inspection?.kind === 'task' && inspection.id === task.id) || !proj || proj.x < -60 || proj.x > rect.width + 60 || proj.y < -40 || proj.y > rect.height + 40) {
             el.style.display = 'none';
             continue;
           }
@@ -2375,6 +2626,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             const zn = state.noFlyZones.find((item) => item.id === sel.id);
             if (zn) next = projectFnRef.current({ x: (zn.xMin + zn.xMax) / 2, y: (zn.yMin + zn.yMax) / 2 }, 2.6);
           }
+          if (inspection) {
+            // Leave the center of the canvas clear for the inspected model.
+            next = { x: rect.right - 318, y: rect.top + rect.height * 0.24 };
+          }
           if (
             (next === null && lastAnchor !== null) ||
             (next !== null &&
@@ -2427,6 +2682,44 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           className="pointer-events-none absolute inset-0 z-[5] overflow-hidden"
           aria-hidden={false}
         />
+        {inspectionView && (
+          <div
+            role="group"
+            aria-label="Close-up controls"
+            className="fixed left-2.5 top-[172px] z-10 flex items-center gap-1.5 rounded-full border border-[#DCD8CC] bg-[#F6F5F0]/95 p-1 pr-2.5 text-[11px] font-semibold text-[#141517] shadow-md md:top-[94px]"
+          >
+            <button
+              type="button"
+              onClick={() => inspectionActionRef.current()}
+              className="inline-flex min-h-7 items-center gap-1 rounded-full bg-white px-2 ring-1 ring-[#DCD8CC] hover:bg-[#EAE8E0]"
+            >
+              <ArrowLeft aria-hidden="true" className="size-3.5" />
+              Back to map
+            </button>
+            {(inspectionView.kind === 'drone' || inspectionView.id === 'hw-pump') ? (
+              <select
+                aria-label={inspectionView.kind === 'drone' ? 'Drone part' : 'Pump house part'}
+                className="min-h-7 max-w-[150px] rounded-full bg-transparent pl-1 pr-2"
+                value={inspectionView.part}
+                onChange={(event) => inspectionPartRef.current(event.target.value)}
+              >
+                {inspectionView.kind === 'drone' ? (
+                  <>
+                    <option value="drone">{inspectionView.name} aircraft</option>
+                    {ROTOR_NAMES.map((name, index) => <option key={name} value={index}>{name}</option>)}
+                  </>
+                ) : (
+                  <>
+                    <option value="site">Pump house</option>
+                    <option value="pool">Intake pool</option>
+                  </>
+                )}
+              </select>
+            ) : (
+              <span className="max-w-[165px] truncate">{inspectionView.name}</span>
+            )}
+          </div>
+        )}
       </div>
     );
   },

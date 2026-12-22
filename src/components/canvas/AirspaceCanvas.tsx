@@ -81,7 +81,7 @@ export const AirspaceCanvas = forwardRef<AirspaceCanvasHandle, AirspaceCanvasPro
           <button
             type="button"
             aria-pressed={cameraMode === '3d'}
-            onClick={() => setCameraMode('3d')}
+            onClick={() => cameraMode === '3d' ? sceneRef.current?.showOverview() : setCameraMode('3d')}
             className={cn(
               'inline-flex min-h-[26px] items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-all active:scale-[0.96]',
               cameraMode === '3d'
@@ -95,7 +95,7 @@ export const AirspaceCanvas = forwardRef<AirspaceCanvasHandle, AirspaceCanvasPro
           <button
             type="button"
             aria-pressed={cameraMode === 'top'}
-            onClick={() => setCameraMode('top')}
+            onClick={() => cameraMode === 'top' ? sceneRef.current?.showOverview() : setCameraMode('top')}
             className={cn(
               'inline-flex min-h-[26px] items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-all active:scale-[0.96]',
               cameraMode === 'top'
