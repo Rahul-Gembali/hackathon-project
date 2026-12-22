@@ -6,6 +6,7 @@ import {
   useState,
 } from 'react';
 import * as THREE from 'three';
+import { buildSurroundings } from './ValleySurroundings';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
@@ -355,52 +356,116 @@ function buildTerraces(group: THREE.Group, parts: ModelParts, scenario: Scenario
 }
 
 function house(parts: ModelParts, x: number, y: number, z: number, variant: number, scale = 1) {
-  const roof = ['#B84A39', '#943828', '#3E4A56', '#CF6947'][variant % 4];
-  const h = (variant % 3 === 0 ? 0.67 : 0.46) * scale;
-  const w = 0.86 * scale, d = 0.61 * scale;
-  parts.add('box', variant % 2 ? '#FDF5DC' : '#E1D3BC', x, y + h / 2, z, w, h, d);
-  parts.add(variant % 2 ? 'roof' : 'hip', roof, x, y + h + 0.11 * scale, z, w * 1.14, 0.29 * scale, d * 1.22);
-  parts.add('box', '#8C6B57', x - w * 0.31, y + h + 0.19 * scale, z - d * 0.16, 0.1, 0.35, 0.12);
-  for (const dx of [-0.3, 0, 0.3]) {
-    parts.add('box', '#455B66', x + w * dx, y + h * 0.53, z + d * 0.5, w * 0.14, h * 0.43, 0.015);
+  const roof = ['#AE4836', '#873F32', '#425569', '#C0613F', '#466B68'][variant % 5];
+  const walls = ['#F6E9CF', '#E7C9A8', '#FFFAEC', '#DAC8B2'][variant % 4];
+  const trim = variant % 3 ? '#5F4533' : '#2B554F';
+  const floors = variant % 3 === 0 ? 2 : 1;
+  const h = (0.13 + floors * 0.34) * scale;
+  const w = 0.9 * scale, d = 0.65 * scale;
+  const eaves = y + h, front = z + d * 0.5;
+  parts.add('box', '#A69E88', x, y + 0.04, z, w + 0.05, 0.1, d + 0.05);
+  parts.add('box', walls, x, y + h / 2, z, w, h, d);
+  parts.add('box', trim, x, eaves, z, w * 1.13, 0.05, d * 1.22);
+  const hip = variant % 2 === 0;
+  parts.add(hip ? 'hip' : 'roof', roof, x, eaves + 0.17 * scale, z, w * 1.16, 0.32 * scale, d * 1.24);
+  parts.add('box', '#75372D', x, eaves + 0.33 * scale, z, w * (hip ? 0.62 : 1.17), 0.04, 0.05);
+  parts.add('box', '#9C6042', x - w * 0.29, eaves + 0.23 * scale, z - 0.12, 0.105, 0.39, 0.13);
+  parts.add('box', '#473F3A', x - w * 0.29, eaves + 0.43 * scale, z - 0.12, 0.14, 0.05, 0.16);
+
+  parts.add('box', trim, x, y + 0.18 * scale, front, w * 0.19, scale * 0.34, 0.04);
+  parts.add('box', '#C4B69D', x, y + 0.04, front + 0.07, w * 0.34, 0.075, 0.15);
+  for (const side of [-1, 1]) {
+    const windowX = x + w * 0.31 * side;
+    for (let floor = 0; floor < floors; floor++) {
+      const level = y + (0.26 + floor * 0.34) * scale;
+      parts.add('box', '#35515C', windowX, level, z, w * 0.155, 0.17 * scale, d + 0.018);
+      parts.add('box', '#35515C', x, level, z + d * side * 0.22, w + 0.018, 0.16 * scale, 0.12);
+      parts.add('box', '#FFEDC4', windowX, level, front + 0.012, 0.014, 0.17 * scale, 0.022);
+      parts.add('box', trim, windowX, level - 0.092 * scale, front + 0.017, 0.21 * scale, 0.028, 0.055);
+    }
+  }
+  if (floors === 2) {
+    parts.add('box', trim, x, y + 0.45 * scale, front + 0.08, w * 0.93, 0.045, 0.21);
+    parts.add('box', trim, x, y + 0.56 * scale, front + 0.16, w * 0.93, 0.035, 0.04);
+    for (let i = -3; i <= 3; i++) {
+      parts.add('box', trim, x + i * w * 0.144, y + 0.5 * scale, front + 0.16, 0.025, 0.12, 0.03);
+    }
   }
   if (variant % 3 === 0 || scale > 1) {
-    parts.add('box', '#294558', x + w * 0.16, y + h + 0.16 * scale, z + d * 0.24, w * 0.46, 0.035, d * 0.42, 0.67);
-    parts.add('box', '#FAF2D7', x - w * 0.23, y + h + 0.09 * scale, z + d * 0.3, w * 0.18, 0.17, d * 0.36);
-    parts.add('roof', roof, x - w * 0.23, y + h + 0.21 * scale, z + d * 0.3, d * 0.41, 0.1, w * 0.25, 0, Math.PI / 2);
+    for (const dx of [0.06, 0.27]) {
+      parts.add('box', '#28455E', x + w * dx, eaves + 0.19 * scale, z + d * 0.31, w * 0.19, 0.022, d * 0.51, 0.67);
+    }
+    parts.add('box', walls, x - w * 0.22, eaves + 0.13 * scale, z + d * 0.35, w * 0.18, 0.19 * scale, d * 0.36);
+    parts.add('box', '#42596B', x - w * 0.22, eaves + 0.15 * scale, z + d * 0.54, w * 0.1, 0.09 * scale, 0.015);
+    parts.add('roof', roof, x - w * 0.22, eaves + 0.27 * scale, z + d * 0.36, d * 0.45, 0.105 * scale, w * 0.26, 0, Math.PI / 2);
   }
 }
 
 function makeFacade() {
   return makeTexture(256, 512, ctx => {
-    ctx.fillStyle = '#D1D9D4';
+    ctx.fillStyle = '#9CACAE';
     ctx.fillRect(0, 0, 256, 512);
-    for (let i = 0; i < 8; i++) for (let j = 0; j < 16; j++) {
-      ctx.fillStyle = ['#3E5866', '#5D7883', '#7B9698', '#435F70'][(i * j + j + i * 3) % 4];
-      ctx.fillRect(i * 32 + 2, j * 32 + 3, 28, 26);
-      ctx.fillStyle = '#FFFFFF38';
-      ctx.fillRect(i * 32 + 2, j * 32 + 3, 28, 4);
+    const reflection = ctx.createLinearGradient(0, 0, 100, 512);
+    reflection.addColorStop(0, '#A4D5E6');
+    reflection.addColorStop(0.42, '#578DA5');
+    reflection.addColorStop(1, '#253E52');
+    for (let i = 0; i < 8; i++) for (let j = 0; j < 12; j++) {
+      const x = i * 32, y = j * 512 / 12;
+      ctx.fillStyle = reflection;
+      ctx.fillRect(x + 1, y, 30, 38);
+      ctx.fillStyle = ['#132F4738', '#E5F3F316', '#27435845', '#CDE8EB44'][(i * 7 + j * 5 + i * j) % 4];
+      ctx.fillRect(x + 1, y, 30, 38);
+      ctx.fillStyle = (i * 3 + j * 7) % 13 === 0 ? '#FFEBB9' : '#EAECE58C';
+      ctx.fillRect(x + 1, y, 30, (i + j) % 7 ? 3 : 21);
+      ctx.fillStyle = '#182D42';
+      ctx.fillRect(x, y + 37, 32, 3);
     }
   });
 }
 
 function tower(group: THREE.Group, parts: ModelParts, facade: THREE.Texture,
     x: number, y: number, z: number, h: number, variant: number) {
-  const shell = new THREE.MeshStandardMaterial({ map: facade, metalness: 0.15, roughness: 0.29 });
-  let width = 1.18;
-  const tiers = h > 2.3 ? [0.61, 0.39] : [1];
+  const style = variant % 4;
+  const shell = new THREE.MeshStandardMaterial({
+    map: facade, metalness: 0.09, roughness: 0.22,
+    color: ['#E9F6FB', '#BADDD8', '#F0D6BB', '#C4D9F9'][style],
+  });
+  const trim = ['#FAF6E7', '#426663', '#AE7650', '#E0DFD5'][style];
+  let width = 1.09 + (variant % 3) * 0.07;
+  const tiers = h > 3.4 ? [0.46, 0.34, 0.2] : h > 2.1 ? [0.66, 0.34] : [1];
+  parts.add('box', '#B4B5AB', x, y + 0.05, z, 1.47, 0.1, 1.32);
+  parts.add('box', '#32414B', x, y + 0.19, z + 0.52, 0.53, 0.37, 0.19);
+  parts.add('box', trim, x, y + 0.4, z + 0.55, 0.69, 0.045, 0.24);
   for (const fraction of tiers) {
     const height = h * fraction;
-    const block = new THREE.Mesh(new THREE.BoxGeometry(width, height, width * 0.83), shell);
+    const depth = width * 0.85;
+    const geometry = new THREE.BoxGeometry(width, height, depth);
+    const uv = geometry.attributes.uv;
+    const floors = Math.max(2, Math.round(height / 0.22));
+    for (let i = 0; i < uv.count; i++) {
+      uv.setY(i, uv.getY(i) * floors / 12 + (12 - floors) / 12);
+    }
+    const block = new THREE.Mesh(geometry, shell);
     block.castShadow = block.receiveShadow = true;
     block.position.set(x, y + height / 2, z);
     group.add(block);
-    y += height;
-    parts.add('box', '#E6E3DC', x, y, z, width + 0.08, 0.085, width * 0.88);
-    for (const sign of [-1, 1]) {
-      parts.add('box', '#C3C8C2', x + sign * width * 0.48, y - height / 2, z, 0.06, height, width * 0.86);
+    for (const side of [-1, 1]) {
+      for (const end of [-1, 1]) {
+        parts.add('box', trim, x + side * width / 2, y + height / 2, z + end * depth / 2, 0.055, height, 0.055);
+      }
+      if (style === 0 || style === 3) {
+        parts.add('box', trim, x + side * width * 0.24, y + height / 2, z, 0.042, height, depth + 0.064);
+      }
     }
-    width *= 0.8;
+    if (style === 1 || style === 2) {
+      for (let i = 2; i < floors; i += 2) {
+        parts.add('box', trim, x, y + i * height / floors, z, width + 0.09, 0.042, depth + 0.09);
+      }
+    }
+    y += height;
+    parts.add('box', '#E6E3DC', x, y, z, width + 0.11, 0.075, depth + 0.11);
+    parts.add('box', '#79888B', x, y + 0.038, z, width - 0.042, 0.018, depth - 0.042);
+    width *= 0.83;
   }
   if (variant % 4 === 0) {
     parts.add('round', '#365453', x, y + 0.062, z, 0.74, 0.04, 0.74);
@@ -474,8 +539,27 @@ function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: T
         const p = basin.point(x, z);
         if (p.y > basin.left(p.x) && p.y < basin.right(p.x)) continue;
         const y = elevation(x, z);
-        parts.add('box', '#B3AEA1', x, y - 0.05, z, vertical ? 0.42 : 0.5, 0.13, vertical ? 0.5 : 0.42);
-        parts.add('box', '#FFF9E6', x, y + 0.021, z, vertical ? 0.025 : 0.22, 0.012, vertical ? 0.22 : 0.025);
+        const yaw = vertical ? Math.PI / 2 : 0;
+        parts.add('box', '#8F928C', x, y - 0.05, z, 0.5, 0.13, 0.44, 0, yaw);
+        const crossStreet = vertical ? streets : avenues;
+        if (crossStreet.some(c => Math.abs(c - i) < 0.5)) continue;
+        parts.add('box', '#FFF9E6', x, y + 0.021, z, 0.22, 0.012, 0.023, 0, yaw);
+        for (const side of [-1, 1]) {
+          parts.add('box', '#D1CCBA', x + (vertical ? side * 0.27 : 0), y + 0.016,
+            z + (vertical ? 0 : side * 0.27), 0.5, 0.044, 0.1, 0, yaw);
+        }
+        if (crossStreet.some(c => Math.abs(c - i) === 0.75)) {
+          for (let stripe = -2; stripe <= 2; stripe++) {
+            parts.add('box', '#F7F0D9', x + (vertical ? stripe * 0.073 : 0), y + 0.023,
+              z + (vertical ? 0 : stripe * 0.073), 0.14, 0.012, 0.043, 0, yaw);
+          }
+        } else if (Math.abs(Math.round(x * 11 + z * 19)) % 19 === 1 && available(x, z, 0.5)) {
+          const body = ['#F7EFDF', '#9B4836', '#35546A'][Math.abs(Math.round(i)) % 3];
+          const cx = vertical ? x + 0.11 : x, cz = vertical ? z : z - 0.11;
+          parts.add('box', body, cx, y + 0.084, cz, 0.32, 0.1, 0.15, 0, yaw);
+          parts.add('box', '#39464C', cx, y + 0.145, cz, 0.2, 0.06, 0.14, 0, yaw);
+          parts.add('box', body, cx, y + 0.176, cz, 0.14, 0.02, 0.14, 0, yaw);
+        }
       }
     }
   }
@@ -491,7 +575,14 @@ function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: T
     if (!available(x, z, 0.19)) return;
     parts.add('round', '#795C40', x, y + size * 0.23, z, 0.07, size * 0.47, 0.07);
     parts.add(fir ? 'fir' : 'ball', color, x, y + size * 0.61, z, size * 0.62, size * 0.87, size * 0.62);
-    if (fir) parts.add('fir', color, x, y + size * 0.89, z, size * 0.47, size * 0.82, size * 0.47);
+    if (fir) {
+      parts.add('fir', color, x, y + size * 0.89, z, size * 0.47, size * 0.82, size * 0.47);
+    } else {
+      for (const sign of [-1, 1]) {
+        parts.add('ball', color, x + sign * size * 0.19, y + size * (0.62 + sign * 0.08),
+          z - sign * size * 0.09, size * 0.44, size * 0.56, size * 0.48);
+      }
+    }
   }
   const facade = makeFacade();
   const centerX = basin.coastal ? 4 : 10;
@@ -507,8 +598,8 @@ function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: T
         const radius = Math.hypot(x - centerX, z + 2);
         const y = elevation(x, z);
         if (!available(x, z, 0.78)) continue;
-        if (radius < 4.3 && random() < 0.84) {
-          tower(group, parts, facade, x, y, z, 1.15 + (1 - radius / 5) * (2 + random() * 2.8), serial);
+        if (radius < 4.55 && random() < 0.87) {
+          tower(group, parts, facade, x, y, z, 1.28 + (1 - radius / 5) * (2.5 + random() * 3.3), serial);
         } else if (!park && random() < 0.79) {
           house(parts, x, y, z, serial, 0.86 + random() * 0.35);
           parts.add('box', '#778755', x, y + 0.09, z + 0.59, 1.05, 0.18, 0.12);
@@ -530,7 +621,7 @@ function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: T
     }
   }
   parts.mount(group);
-  return elevation;
+  return { elevation, basin };
 }
 
 // Local forward is -Z. Navigation lights stay on the craft's port and starboard sides.
@@ -689,8 +780,16 @@ function createTerrainTopTexture(scenario: ScenarioPreset): THREE.CanvasTexture 
   const sy = ch / GRID_ROWS;
 
   // Warm Drafting Vellum base
-  ctx.fillStyle = PALETTE.vellum;
+  ctx.fillStyle = '#E6E4D3';
   ctx.fillRect(0, 0, cw, ch);
+  // Slightly uneven garden plots soften the transition into the foothills.
+  for (let col = 0; col < 6; col++) for (let row = 0; row < 6; row++) {
+    const shade = (col * 31 + row * 5 + row * col) % 7;
+    ctx.fillStyle = ['#CDD2A6', '#C2CA94', '#DAD7BA', '#CCD2A7', '#E3DFC8', '#CAD5AF', '#D7D3AE'][shade];
+    ctx.beginPath();
+    ctx.roundRect((6 * col + 0.32) * sx, (4 * row + 0.32) * sy, 5.36 * sx, 3.36 * sy, 11);
+    ctx.fill();
+  }
 
   // Subtle paper grain speckle
   let seed = 4219;
@@ -699,14 +798,14 @@ function createTerrainTopTexture(scenario: ScenarioPreset): THREE.CanvasTexture 
     return (seed - 1) / 2147483646;
   };
   ctx.fillStyle = 'rgba(20, 21, 23, 0.025)';
-  for (let i = 0; i < 4200; i++) {
+  for (let i = 0; i < 38000; i++) {
     const px = rand() * cw;
     const py = rand() * ch;
     ctx.fillRect(px, py, 2, 2);
   }
 
   // Minor 100 m etched grid lines
-  ctx.strokeStyle = 'rgba(220, 216, 204, 0.65)';
+  ctx.strokeStyle = 'rgba(255, 253, 241, 0.24)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (let x = 0; x <= GRID_COLS; x++) {
@@ -820,6 +919,39 @@ function createTerrainTopTexture(scenario: ScenarioPreset): THREE.CanvasTexture 
 }
 
 // Animated water flow texture
+function createValleyMist() {
+  const texture = makeTexture(512, 128, ctx => {
+    for (let i = 0; i < 90; i++) {
+      const x = 80 + (i * 53) % 352;
+      const y = 64 + 14 * Math.sin(i * 3.75);
+      const radius = 22 + (i * 13) % 25;
+      const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+      gradient.addColorStop(0, 'rgba(255,255,253,0.18)');
+      gradient.addColorStop(1, 'rgba(255,255,253,0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    }
+  });
+  const mist = new THREE.Group();
+  const material = new THREE.MeshBasicMaterial({
+    map: texture, transparent: true, opacity: 0.46, depthWrite: false, side: THREE.DoubleSide,
+  });
+  const geometry = new THREE.PlaneGeometry(25, 8);
+  for (const side of [-1, 1]) {
+    for (const offset of [-13, 7, 22]) {
+      const bank = new THREE.Mesh(geometry, material);
+      bank.rotation.x = -Math.PI / 2;
+      bank.position.set(offset, 4.4 + Math.abs(offset) * 0.14, side * (19 + Math.abs(offset) * 0.18));
+      mist.add(bank);
+      const flank = bank.clone();
+      flank.rotation.z = Math.PI / 2;
+      flank.position.set(side * 27, bank.position.y, offset);
+      mist.add(flank);
+    }
+  }
+  return mist;
+}
+
 function createWaterFlowTexture() {
   const texture = makeTexture(256, 256, ctx => {
     const image = ctx.createImageData(256, 256);
@@ -894,7 +1026,19 @@ function createSiteMiniature(task: MissionTask): THREE.Group {
   group.add(base);
 
   if (task.requiredSensor === 'relay' || name.includes('mast') || name.includes('beacon')) {
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.22, 1.45, 4), darkMat);
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.055, 1.45, 6), darkMat);
+    const structure = new ModelParts();
+    for (const side of [-1, 1]) {
+      structure.add('box', '#E6E0D3', side * 0.14, 0.8, 0, 0.045, 1.45, 0.045, 0, 0, side * 0.14);
+      for (let tier = 0; tier < 5; tier++) {
+        const width = 0.42 - tier * 0.07;
+        structure.add('box', '#AD4C36', 0, 0.25 + tier * 0.28, 0, 0.032, Math.hypot(width, 0.28),
+          0.032, 0, 0, side * Math.atan2(width, 0.28));
+      }
+      structure.add('box', '#F7F4EA', side * 0.13, 1.26, 0, 0.08, 0.32, 0.12);
+    }
+    structure.add('box', '#899B99', 0.31, 0.23, 0.25, 0.32, 0.32, 0.39);
+    structure.mount(group);
     tower.position.y = 0.8;
     tower.castShadow = true;
     group.add(tower);
@@ -930,6 +1074,11 @@ function createSiteMiniature(task: MissionTask): THREE.Group {
   } else {
     const parts = new ModelParts();
     house(parts, 0, 0.08, 0, name.includes('clinic') ? 1 : 0, 1.42);
+    if (name.includes('clinic')) {
+      parts.add('box', '#FFFFFF', 0, 0.72, 0.61, 0.42, 0.42, 0.06);
+      parts.add('box', '#C7312A', 0, 0.72, 0.65, 0.33, 0.11, 0.03);
+      parts.add('box', '#C7312A', 0, 0.72, 0.65, 0.11, 0.33, 0.03);
+    }
     parts.mount(group);
   }
 
@@ -1042,7 +1191,14 @@ export interface AirspaceScene3DHandle {
   gridToClientPx: (coord: GridCoord) => { x: number; y: number } | null;
 }
 
+export interface SceneLayers {
+  atmosphere: boolean;
+  landscape: boolean;
+  labels: boolean;
+}
+
 export interface AirspaceScene3DProps {
+  layers: SceneLayers;
   className?: string;
   cameraMode: '3d' | 'top';
   onAnchorPositionChange?: (pos: { x: number; y: number } | null) => void;
@@ -1065,11 +1221,13 @@ interface AnimatedTube {
 }
 
 export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3DProps>(
-  function AirspaceScene3D({ className, cameraMode, onAnchorPositionChange }, ref) {
+  function AirspaceScene3D({ className, cameraMode, layers, onAnchorPositionChange }, ref) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const overlayRef = useRef<HTMLDivElement | null>(null);
     const [cursor, setCursor] = useState('grab');
 
+    const layersRef = useRef(layers);
+    layersRef.current = layers;
     const cameraModeRef = useRef<'3d' | 'top'>(cameraMode);
     const cameraAnimRef = useRef<{
       startMs: number;
@@ -1124,10 +1282,13 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       renderer.domElement.style.touchAction = 'none';
       container.appendChild(renderer.domElement);
 
-      // Scene & Swiss Daylight Backdrop (fog far beyond portrait zoom-out so board stays crystal sharp)
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(PALETTE.vellum);
-      scene.fog = new THREE.Fog(PALETTE.vellum, 140, 320);
+      const sky = new THREE.Color('#D4E6E8');
+      const vellum = new THREE.Color(PALETTE.vellum);
+      const mist = createValleyMist();
+      const fog = new THREE.Fog('#E6EFEE', 140, 320);
+      scene.fog = fog;
+      scene.add(mist);
 
       // Camera
       const camera = new THREE.PerspectiveCamera(38, 1.6, 0.5, 420);
@@ -1138,7 +1299,6 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       controls.dampingFactor = 0.08;
       controls.minDistance = 16;
       controls.maxDistance = 260;
-      controls.maxPolarAngle = Math.PI / 2.15;
       controls.minPolarAngle = 0.0001;
       controls.panSpeed = 0.9;
 
@@ -1212,7 +1372,8 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
               && !shadows.shaders.has(obj.material)) shadows.setupMaterial(obj.material);
         });
       };
-      scene.add(new THREE.AmbientLight('#DCE4EC', 0.65));
+      const ambient = new THREE.AmbientLight('#DCE4EC', 0.65);
+      scene.add(ambient);
       scene.add(new THREE.HemisphereLight('#FFFDF6', '#FFDBAF', 1.02));
 
       // Matte Studio Floor receiving diorama drop shadow
@@ -1249,7 +1410,11 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       const waterTex = createWaterFlowTexture();
       const hatchTex = createHatchTexture();
       const shadowDiscTex = createShadowDiscTexture();
-      buildFrame(terrainGroup);
+      const frame = new THREE.Group();
+      const surroundings = new THREE.Group();
+      let surroundingScenario = '';
+      terrainGroup.add(frame, surroundings);
+      buildFrame(frame);
       lightMeshes(scene);
       let groundHeight = (_x: number, _z: number) => 0;
 
@@ -1340,7 +1505,25 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       const rebuildScenarioTerrain = (scenario: ScenarioPreset, tasks: MissionTask[]) => {
         disposeContents(scenarioReliefGroup, shadows, [waterTex]);
         disposeContents(depotsGroup, shadows);
-        groundHeight = populateValley(scenarioReliefGroup, scenario, waterTex, tasks);
+        const valley = populateValley(scenarioReliefGroup, scenario, waterTex, tasks);
+        groundHeight = valley.elevation;
+        if (surroundingScenario !== scenario.id) {
+          disposeContents(surroundings, shadows, [waterTex]);
+          const hillside = buildSurroundings(surroundings, valley.basin, waterTex);
+          const farms = new ModelParts();
+          for (const [x, z] of [[-14, -15], [6, -15], [10, 15], [-10, 15], [-21, -6], [21, 9]]) {
+            const y = hillside(x, z);
+            if (y < 0.25 || y > 2.8) continue;
+            const foundation = y + 0.18;
+            farms.add('box', '#A69B7F', x, foundation - 0.45, z, 1.32, 0.9, 0.94);
+            house(farms, x, foundation, z, Math.abs(x + z), 1.12);
+            farms.add('box', '#87523B', x + 0.92, foundation - 0.28, z, 0.64, 1.3, 0.78);
+            farms.add('roof', '#4D6065', x + 0.92, foundation + 0.5, z, 0.75, 0.32, 0.9);
+          }
+          farms.mount(surroundings);
+          lightMeshes(surroundings);
+          surroundingScenario = scenario.id;
+        }
         lightMeshes(scenarioReliefGroup);
         for (const drone of scenario.drones) {
           const pad = new THREE.Mesh(
@@ -1625,6 +1808,9 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(pointerNdc, camera);
         if (!raycaster.ray.intersectPlane(groundPlane, hitPt)) return null;
+        const outside = Math.abs(hitPt.x) > GRID_COLS / 2 || Math.abs(hitPt.z) > GRID_ROWS / 2;
+        const tool = missionStore.getState().activeTool;
+        if (outside && !dragStartCell && (tool === 'add_task' || tool === 'block_zone')) return null;
         return worldToGridClamped(hitPt.x, hitPt.z);
       };
 
@@ -1731,6 +1917,14 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         for (const visual of droneVisuals.values()) {
           if (raycaster.intersectObject(visual.craft, true).length) {
             missionStore.selectEntity({ kind: 'drone', id: visual.id });
+            return;
+          }
+        }
+
+        if (!layersRef.current.labels) {
+          const task = state.tasks.find(item => item.coord.x === cell.x && item.coord.y === cell.y);
+          if (task) {
+            missionStore.selectEntity({ kind: 'task', id: task.id });
             return;
           }
         }
@@ -1842,6 +2036,8 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         }
 
         // Smooth camera mode easing
+        // Keep low orbits above the ridges. The tabletop can be viewed nearer to edge-on.
+        controls.maxPolarAngle = layersRef.current.landscape ? THREE.MathUtils.degToRad(60) : Math.PI / 2.15;
         if (cameraAnimRef.current) {
           const anim = cameraAnimRef.current;
           const raw = clamp((nowMs - anim.startMs) / 600, 0, 1);
@@ -1853,7 +2049,24 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         controls.update();
 
         camera.updateMatrixWorld();
-        const range = Math.ceil((camera.position.distanceTo(controls.target) + 26) / 5) * 5;
+        const distance = camera.position.distanceTo(controls.target);
+        const { landscape, atmosphere, labels } = layersRef.current;
+        surroundings.visible = landscape;
+        frame.visible = studioFloor.visible = !landscape;
+        scene.background = landscape ? sky : vellum;
+        mist.visible = atmosphere && landscape;
+        if (mist.visible && !reducedMotion) {
+          mist.position.x = Math.sin(nowMs * 0.00012) * 2.3;
+          mist.position.z = Math.cos(nowMs * 0.000095) * 1.4;
+        }
+        fog.near = distance + (atmosphere ? 2 : 42);
+        fog.far = distance + (atmosphere ? 36 : 108);
+        ambient.intensity = atmosphere ? 0.62 : 0.85;
+        for (const sun of shadows.lights) {
+          sun.color.set(atmosphere ? '#FFEACA' : '#FFFDF6');
+          sun.intensity = atmosphere ? 1.78 : 1.4;
+        }
+        const range = Math.ceil((distance + 32) / 5) * 5;
         if (range !== shadows.maxFar) {
           shadows.maxFar = range;
           shadows.updateFrustums();
@@ -1959,7 +2172,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const labelEl = droneLabelEls.get(drone.id);
           if (labelEl) {
             const proj = projectWorldToContainer(worldPos);
-            if (proj && proj.x > -40 && proj.x < rect.width + 40 && proj.y > -20 && proj.y < rect.height + 20) {
+            if (labels && proj && proj.x > -40 && proj.x < rect.width + 40 && proj.y > -20 && proj.y < rect.height + 20) {
               labelEl.style.display = 'inline-flex';
               const sensorSpan = labelEl.querySelectorAll('span')[1];
               if (sensorSpan) (sensorSpan as HTMLElement).style.display = isCompactView ? 'none' : 'inline';
@@ -1983,7 +2196,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const el = taskLabelEls.get(task.id);
           if (!el) continue;
           const proj = projectWorldToContainer(gridToWorld(task.coord.x, task.coord.y, 1.35));
-          if (!proj || proj.x < -60 || proj.x > rect.width + 60 || proj.y < -40 || proj.y > rect.height + 40) {
+          if (!labels || !proj || proj.x < -60 || proj.x > rect.width + 60 || proj.y < -40 || proj.y > rect.height + 40) {
             el.style.display = 'none';
             continue;
           }

@@ -27,7 +27,7 @@ export default function App() {
       </div>
       {!hasReplanError && <MapInspector anchor={anchor} />}
       <EvidenceDrawer />
-      <div className="pointer-events-none fixed bottom-2.5 right-3.5 z-10 hidden font-mono text-[10px] text-[#141517]/55 xl:block">
+      <div className="pointer-events-none fixed bottom-2.5 right-3.5 z-10 hidden rounded-md bg-[#F6F5F0]/90 px-2 py-1 font-mono text-[10px] text-[#141517]/80 min-[1410px]:block">
         Simulation assumptions only. Live inputs.
       </div>
     </main>

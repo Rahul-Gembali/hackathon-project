@@ -1,11 +1,18 @@
 import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
-import { Box, Compass } from 'lucide-react';
+import { Box, CloudSun, Compass, Mountain, Tags } from 'lucide-react';
 import type { GridCoord } from '../../types/kestrel';
 import { cn } from '../../lib/utils';
 import {
   AirspaceScene3D,
   type AirspaceScene3DHandle,
+  type SceneLayers,
 } from './AirspaceScene3D';
+
+const LAYERS = [
+  { key: 'atmosphere', label: 'Atmosphere', icon: CloudSun },
+  { key: 'landscape', label: 'Landscape', icon: Mountain },
+  { key: 'labels', label: 'Labels', icon: Tags },
+] as const;
 
 export interface AirspaceCanvasHandle {
   gridToClientPx: (coord: GridCoord) => { x: number; y: number } | null;
@@ -21,6 +28,10 @@ export const AirspaceCanvas = forwardRef<AirspaceCanvasHandle, AirspaceCanvasPro
     const sceneRef = useRef<AirspaceScene3DHandle | null>(null);
     const [cameraMode, setCameraMode] = useState<'3d' | 'top'>('3d');
 
+    const [layers, setLayers] = useState<SceneLayers>({
+      atmosphere: true, landscape: true, labels: true,
+    });
+
     useImperativeHandle(ref, () => ({
       gridToClientPx(coord: GridCoord) {
         return sceneRef.current?.gridToClientPx(coord) ?? null;
@@ -32,10 +43,33 @@ export const AirspaceCanvas = forwardRef<AirspaceCanvasHandle, AirspaceCanvasPro
         <AirspaceScene3D
           ref={sceneRef}
           cameraMode={cameraMode}
+          layers={layers}
           onAnchorPositionChange={onAnchorPositionChange}
         />
 
-        {/* Crisp milled-hardware 3D / Top camera-toggle button */}
+        <div
+          role="group"
+          aria-label="Map layers"
+          className="fixed right-2.5 top-[132px] z-10 flex gap-0.5 rounded-full border border-[#DCD8CC] bg-[#F6F5F0]/95 p-0.5 shadow-md backdrop-blur-md md:right-[136px] md:top-[54px]"
+        >
+          {LAYERS.map(({ key, label, icon: Icon }) => (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={layers[key]}
+              onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
+              className={cn(
+                'inline-flex min-h-[28px] items-center gap-1 rounded-full border px-2.5 text-[10.5px] font-semibold transition-colors md:min-h-[26px]',
+                layers[key]
+                  ? 'border-[#141517]/10 bg-white text-[#141517] shadow-sm'
+                  : 'border-transparent text-[#141517]/65 hover:bg-white/60',
+              )}
+            >
+              <Icon aria-hidden="true" className={cn('size-3.5', layers[key] && 'text-[#CF4C19]')} />
+              {label}
+            </button>
+          ))}
+        </div>
         <div
           role="group"
           aria-label="Camera perspective"
