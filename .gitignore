@@ -1,0 +1,31 @@
+# Dependencies and generated files
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+*.env
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+
+# Local work and temporary files
+work/
+tmp/
+temp/
+.cache/
+*.local
+*.log
+*.tmp
+*.swp
+*~
+.DS_Store
+Thumbs.db
