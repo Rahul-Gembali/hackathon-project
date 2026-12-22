@@ -7,14 +7,14 @@ import {
 } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import droneImgUrl from '../../assets/kestrel-drone.png';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import {
   CELL_SIZE_M,
   GRID_COLS,
   GRID_ROWS,
   MIN_SEPARATION_M,
   PALETTE,
-  SCAN_DWELL_SEC,
 } from '../../config/constants';
 import { getDronePositionAtTime } from '../../engine/deconfliction';
 import { formatClockMMSS, formatSignedDelta } from '../../state/diff';
@@ -42,7 +42,7 @@ const GRID_HALF_Z = (GRID_ROWS - 1) / 2;
 const ROUTE_ANIM_DURATION_MS = 650;
 const ROUTE_ANIM_STAGGER_MS = 60;
 const NFZ_HEIGHT = 4.9;
-const DRONE_ASPECT = 1752 / 897;
+
 
 const DRONE_BASE_ALT: Record<DroneId, number> = {
   K01: 3.15,
@@ -84,117 +84,599 @@ function segmentCrossesActiveZone(a: GridCoord, b: GridCoord, zones: NoFlyZone[]
   return false;
 }
 
-// Smart corner flood-fill cutout so any solid white backdrop around the uploaded drone becomes cleanly transparent
-function loadDroneCutoutTexture(onReady: (tex: THREE.CanvasTexture) => void): () => void {
-  let cancelled = false;
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    if (cancelled) return;
-    const maxW = 1024;
-    const scale = img.width > maxW ? maxW / img.width : 1;
-    const w = Math.max(1, Math.round(img.width * scale));
-    const h = Math.max(1, Math.round(img.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
-    ctx.drawImage(img, 0, 0, w, h);
+// Batch small architectural details by shape so a city block costs only a few draws.
+class ModelParts {
+  private batches = new Map<string, { geometry: THREE.BufferGeometry; transforms: THREE.Matrix4[]; colors: THREE.Color[] }>();
+  private pose = new THREE.Object3D();
 
-    const imgData = ctx.getImageData(0, 0, w, h);
-    const d = imgData.data;
-
-    // Check if corners are opaque near-white before flood-filling
-    const isCornerWhite = (x: number, y: number) => {
-      const idx = (y * w + x) * 4;
-      return d[idx + 3] > 210 && d[idx] > 235 && d[idx + 1] > 235 && d[idx + 2] > 235;
-    };
-
-    if (
-      isCornerWhite(0, 0) ||
-      isCornerWhite(w - 1, 0) ||
-      isCornerWhite(0, h - 1) ||
-      isCornerWhite(w - 1, h - 1)
-    ) {
-      const visited = new Uint8Array(w * h);
-      const queue = new Int32Array(w * h);
-      let qHead = 0;
-      let qTail = 0;
-
-      const isBgCandidate = (p: number) => {
-        const i = p * 4;
-        const r = d[i];
-        const g = d[i + 1];
-        const b = d[i + 2];
-        const a = d[i + 3];
-        if (a < 20) return true;
-        const maxC = Math.max(r, g, b);
-        const minC = Math.min(r, g, b);
-        return maxC > 224 && minC > 216 && maxC - minC < 26;
-      };
-
-      const push = (x: number, y: number) => {
-        if (x < 0 || y < 0 || x >= w || y >= h) return;
-        const p = y * w + x;
-        if (visited[p] || !isBgCandidate(p)) return;
-        visited[p] = 1;
-        queue[qTail++] = p;
-      };
-
-      for (let x = 0; x < w; x++) {
-        push(x, 0);
-        push(x, h - 1);
-      }
-      for (let y = 0; y < h; y++) {
-        push(0, y);
-        push(w - 1, y);
-      }
-
-      while (qHead < qTail) {
-        const p = queue[qHead++];
-        d[p * 4 + 3] = 0;
-        const x = p % w;
-        const y = (p - x) / w;
-        if (x > 0) push(x - 1, y);
-        if (x < w - 1) push(x + 1, y);
-        if (y > 0) push(x, y - 1);
-        if (y < h - 1) push(x, y + 1);
-      }
-
-      // Soften 1px anti-aliased fringe along newly cleared pixels
-      for (let y = 1; y < h - 1; y++) {
-        for (let x = 1; x < w - 1; x++) {
-          const p = y * w + x;
-          if (visited[p]) continue;
-          const i = p * 4;
-          const lum = (d[i] + d[i + 1] + d[i + 2]) / 3;
-          if (lum > 215 && d[i + 3] > 0) {
-            const touchesClear =
-              visited[p - 1] || visited[p + 1] || visited[p - w] || visited[p + w];
-            if (touchesClear) {
-              d[i + 3] = Math.round(d[i + 3] * clamp((250 - lum) / 35, 0.08, 0.85));
-            }
+  add(kind: 'box' | 'round' | 'ball' | 'fir' | 'roof' | 'hip' | 'lamp', color: string,
+      x: number, y: number, z: number, width: number, height: number, depth: number,
+      pitch = 0, yaw = 0, roll = 0) {
+    let batch = this.batches.get(kind);
+    if (!batch) {
+      let geometry: THREE.BufferGeometry;
+      if (kind === 'round') geometry = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
+      else if (kind === 'ball' || kind === 'lamp') geometry = new THREE.IcosahedronGeometry(0.5, 1);
+      else if (kind === 'fir') geometry = new THREE.ConeGeometry(0.5, 1, 7);
+      else if (kind === 'roof' || kind === 'hip') {
+        const roof = new THREE.BoxGeometry();
+        const pos = roof.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          if (pos.getY(i) > 0) {
+            pos.setZ(i, 0);
+            if (kind === 'hip') pos.setX(i, pos.getX(i) * 0.52);
           }
         }
-      }
-
-      ctx.putImageData(imgData, 0, 0);
+        roof.computeVertexNormals();
+        geometry = roof;
+      } else geometry = new THREE.BoxGeometry();
+      batch = { geometry, transforms: [], colors: [] };
+      this.batches.set(kind, batch);
     }
+    this.pose.position.set(x, y, z);
+    this.pose.scale.set(width, height, depth);
+    this.pose.rotation.set(pitch, yaw, roll, 'YXZ');
+    this.pose.updateMatrix();
+    batch.transforms.push(this.pose.matrix.clone());
+    batch.colors.push(new THREE.Color(color));
+  }
 
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
-    tex.needsUpdate = true;
-    onReady(tex);
-  };
-  img.src = droneImgUrl;
-  return () => {
-    cancelled = true;
+  mount(parent: THREE.Object3D) {
+    for (const [kind, batch] of this.batches) {
+      const light = kind === 'lamp';
+      const material = light ? new THREE.MeshBasicMaterial({ toneMapped: false })
+        : new THREE.MeshStandardMaterial({ roughness: 0.77, flatShading: true });
+      const mesh = new THREE.InstancedMesh(batch.geometry, material, batch.transforms.length);
+      batch.transforms.forEach((matrix, index) => {
+        mesh.setMatrixAt(index, matrix);
+        mesh.setColorAt(index, batch.colors[index]);
+      });
+      mesh.castShadow = mesh.receiveShadow = !light;
+      parent.add(mesh);
+    }
+  }
+}
+
+function makeTexture(width: number, height: number, draw: (ctx: CanvasRenderingContext2D) => void) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  draw(canvas.getContext('2d')!);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+function plaque(parent: THREE.Object3D, text: string, x: number, y: number, z: number, width: number) {
+  const map = makeTexture(256, 96, (ctx) => {
+    ctx.fillStyle = '#464B45';
+    ctx.fillRect(0, 0, 256, 96);
+    ctx.fillStyle = '#FFF7D9';
+    ctx.font = 'bold 67px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(text, 128, 72);
+  });
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(width, width * 0.375),
+    new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }));
+  plate.position.set(x, y, z);
+  parent.add(plate);
+}
+
+function buildFrame(group: THREE.Group) {
+  const oak = makeTexture(1024, 128, (ctx) => {
+    ctx.fillStyle = '#BB8961';
+    ctx.fillRect(0, 0, 1024, 128);
+    for (let i = 0; i < 110; i++) {
+      ctx.strokeStyle = i % 4 ? '#683F241C' : '#FFF2C840';
+      ctx.beginPath();
+      for (let u = 0; u <= 1024; u += 4) ctx.lineTo(u, i * 1.2 + Math.sin(u * 0.022 + i * 0.1) * 2);
+      ctx.stroke();
+    }
+  });
+  const base = new THREE.Mesh(new RoundedBoxGeometry(37.1, 0.91, 25.1, 3, 0.14),
+    new THREE.MeshStandardMaterial({ map: oak, roughness: 0.55 }));
+  base.position.y = -1.29;
+  base.castShadow = base.receiveShadow = true;
+  group.add(base);
+  const parts = new ModelParts();
+  parts.add('box', '#433C33', 0, -1.76, 0, 36.65, 0.12, 24.65);
+  parts.add('box', '#A27542', 0, -0.85, 0, 36.8, 0.06, 24.8);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    parts.add('box', '#D7AC66', sx * 17.6, -1.28, sz * 12.55, 1.94, 0.72, 0.06);
+    parts.add('box', '#D7AC66', sx * 18.55, -1.28, sz * 11.6, 0.06, 0.72, 1.94);
+    for (const dx of [16.9, 18.25]) {
+      parts.add('round', '#765333', sx * dx, -1.28, sz * 12.59, 0.11, 0.04, 0.11, Math.PI / 2);
+    }
+  }
+  for (let i = 0; i <= 10; i++) {
+    parts.add('box', '#493829', i - 15.8, -1.25, 12.56, 0.042, i % 5 ? 0.16 : 0.38, 0.015);
+  }
+  parts.add('box', '#493829', -10.8, -1.15, 12.56, 10, 0.045, 0.015);
+  plaque(group, '1 km', -4.8, -1.28, 12.57, 1.45);
+  parts.mount(group);
+}
+
+function slab(parent: THREE.Group, outline: THREE.Vector2[], bottom: number, top: number,
+    color: string, map?: THREE.Texture) {
+  const bevel = 0.035;
+  const shape = new THREE.Shape(outline.map(p => new THREE.Vector2(p.x, -p.y)));
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: top - bottom - 2 * bevel, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2,
+  });
+  geo.rotateX(-Math.PI / 2);
+  const { position, uv } = geo.attributes;
+  for (let i = 0; i < position.count; i++) {
+    uv.setXY(i, position.getX(i) / GRID_COLS + 0.5, 0.5 - position.getZ(i) / GRID_ROWS);
+  }
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, map: map ?? null }));
+  mesh.position.y = bottom + bevel;
+  mesh.receiveShadow = mesh.castShadow = true;
+  parent.add(mesh);
+}
+
+// Each scenario describes two ordered shorelines. Sample both on the same axis
+// so banks, flooded shallows and bridge abutments meet precisely.
+function buildBasin(group: THREE.Group, scenario: ScenarioPreset, ripples: THREE.Texture) {
+  const eastWest = scenario.id === 'dambreach';
+  const coastal = scenario.id === 'squall';
+  const length = eastWest ? GRID_COLS : GRID_ROWS;
+  const span = eastWest ? GRID_ROWS : GRID_COLS;
+  const point = (along: number, across: number) => eastWest
+    ? new THREE.Vector2(along, across) : new THREE.Vector2(across, along);
+  const polygon = scenario.riverPolygon.map(p => point(p.x - GRID_HALF_X, p.y - GRID_HALF_Z));
+  const near = coastal ? [polygon[0], ...polygon.slice(3).reverse()]
+    : eastWest ? polygon.slice(0, 4) : [polygon[0], ...polygon.slice(5).reverse()];
+  const far = coastal ? polygon.slice(1, 3)
+    : eastWest ? polygon.slice(4).reverse() : polygon.slice(1, 5);
+  function bank(points: THREE.Vector2[]) {
+    points[0].x = -length / 2;
+    points[points.length - 1].x = length / 2;
+    const curve = new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(p.x, p.y, 0)));
+    const samples = curve.getPoints(96);
+    return (along: number) => {
+      const index = samples.findIndex(p => p.x >= along);
+      if (index < 0) return samples[samples.length - 1].y;
+      if (index === 0) return samples[0].y;
+      const a = samples[index - 1], b = samples[index];
+      return THREE.MathUtils.lerp(a.y, b.y, (along - a.x) / (b.x - a.x));
+    };
+  }
+  const left = bank(near);
+  const right = coastal ? () => span / 2 : bank(far);
+  const paper = createTerrainTopTexture(scenario);
+  const rows = Array.from({ length: 97 }, (_, i) => length * (i / 96 - 0.5));
+  for (const side of coastal ? [-1] : [-1, 1]) {
+    const shore = side < 0 ? left : right;
+    const outline = rows.map(u => point(u, shore(u)));
+    outline.push(point(length / 2, side * span / 2), point(-length / 2, side * span / 2));
+    slab(group, outline, -0.84, 0, '#FFFFFF', paper);
+  }
+
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(36, 0.16, 24),
+    new THREE.MeshStandardMaterial({ color: '#498FA9' }));
+  floor.position.y = -0.75;
+  group.add(floor);
+  const positions: number[] = [], colors: number[] = [], uvs: number[] = [], indices: number[] = [];
+  const deep = new THREE.Color('#7FB8CA'), shallow = new THREE.Color('#97CCDB');
+  const foam = new THREE.Color('#EDFFF4');
+  // Additional edge columns concentrate light in the thin flooded margins.
+  const fractions = [0, 0.024, 0.09, 0.26, 0.5, 0.74, 0.91, 0.976, 1];
+  rows.forEach((u, i) => {
+    fractions.forEach((v, j) => {
+      const p = point(u, THREE.MathUtils.lerp(left(u), right(u), v));
+      const depth = Math.min(v, coastal ? 1 : 1 - v);
+      const color = shallow.clone().lerp(deep, Math.min(1, depth * 4))
+        .lerp(foam, Math.max(0, 1 - depth * 22));
+      positions.push(p.x, -0.17, p.y);
+      colors.push(color.r, color.g, color.b);
+      uvs.push(p.x / 4, -p.y / 4);
+      if (i && j) {
+        const b = positions.length / 3 - 1, a = b - fractions.length;
+        if (eastWest) indices.push(a - 1, a, b, b, b - 1, a - 1);
+        else indices.push(a - 1, b - 1, b, b, a, a - 1);
+      }
+    });
+  });
+  const surface = new THREE.BufferGeometry();
+  surface.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  surface.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  surface.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  surface.setIndex(indices);
+  surface.computeVertexNormals();
+  const water = new THREE.Mesh(surface, new THREE.MeshPhysicalMaterial({
+    vertexColors: true, map: ripples, bumpMap: ripples, bumpScale: 0.32, roughness: 0.32,
+    emissive: '#367B8C', emissiveIntensity: 0.33, transparent: true, opacity: 0.86,
+    side: THREE.DoubleSide, depthWrite: false, thickness: 0.5, attenuationColor: deep, attenuationDistance: 1.3,
+  }));
+  water.receiveShadow = true;
+  group.add(water);
+  for (const u of [-length / 2, length / 2]) {
+    const p = point(u, (left(u) + right(u)) / 2);
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(right(u) - left(u), 0.5),
+      new THREE.MeshPhysicalMaterial({ color: deep, side: THREE.DoubleSide, roughness: 0.25 }));
+    face.rotation.y = eastWest ? Math.PI / 2 : 0;
+    face.position.set(p.x, -0.42, p.y);
+    group.add(face);
+  }
+  if (coastal) {
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(length, 0.5),
+      new THREE.MeshPhysicalMaterial({ color: deep, roughness: 0.25 }));
+    face.rotation.y = Math.PI / 2;
+    face.position.set(span / 2, -0.42, 0);
+    group.add(face);
+  }
+  return { left, right, point, eastWest, coastal };
+}
+
+function buildTerraces(group: THREE.Group, parts: ModelParts, scenario: ScenarioPreset) {
+  const levels: { outline: THREE.Vector2[]; height: number }[] = [];
+  scenario.contourPolylines.forEach((line, index) => {
+    const points = line.map(p => gridToWorld(p.x, p.y));
+    const first = points[0], last = points[points.length - 1];
+    const edgeX = Math.sign(first.x) * 17.96;
+    const edgeZ = Math.sign(first.z) * 11.96;
+    const outline = new THREE.CatmullRomCurve3(points).getPoints(36).map(p => new THREE.Vector2(p.x, p.z));
+    if (scenario.id === 'squall') {
+      outline.push(new THREE.Vector2(-17.96, last.z), new THREE.Vector2(-17.96, first.z));
+    } else {
+      const north = last.z < 0;
+      const z = north ? -11.96 : 11.96;
+      if (scenario.id === 'highwater' && index === 1) outline.push(new THREE.Vector2(last.x, -11.96));
+      outline.push(new THREE.Vector2(edgeX, z));
+      if (scenario.id === 'dambreach' && index === 1) {
+        outline.push(new THREE.Vector2(first.x, edgeZ));
+      }
+    }
+    const height = scenario.id === 'squall' ? (3 - index) * 0.15
+      : scenario.id === 'highwater' && index === 0 ? 0.42 : 0.2;
+    slab(group, outline, -0.02, height, ['#F6F5F0', '#EAE5D8', '#DDD8C8'][index]);
+    levels.push({ outline, height });
+    const post = points[1];
+    parts.add('round', '#805A34', post.x, height + 0.37, post.z, 0.065, 0.74, 0.065);
+    plaque(group, (18 + index * 8) + 'm', post.x, height + 0.72, post.z + 0.04, 1.05);
+  });
+  return (x: number, z: number) => {
+    let y = 0;
+    for (const { outline, height } of levels) {
+      let inside = false;
+      let prev = outline[outline.length - 1];
+      for (const curr of outline) {
+        if ((curr.y > z) !== (prev.y > z) && x < (prev.x - curr.x) * (z - curr.y) / (prev.y - curr.y) + curr.x) {
+          inside = !inside;
+        }
+        prev = curr;
+      }
+      if (inside) y = Math.max(y, height);
+    }
+    return y;
   };
 }
 
-// Create etched Swiss drafting surface texture for the 36 × 24 terrain slab top face
+function house(parts: ModelParts, x: number, y: number, z: number, variant: number, scale = 1) {
+  const roof = ['#B84A39', '#943828', '#3E4A56', '#CF6947'][variant % 4];
+  const h = (variant % 3 === 0 ? 0.67 : 0.46) * scale;
+  const w = 0.86 * scale, d = 0.61 * scale;
+  parts.add('box', variant % 2 ? '#FDF5DC' : '#E1D3BC', x, y + h / 2, z, w, h, d);
+  parts.add(variant % 2 ? 'roof' : 'hip', roof, x, y + h + 0.11 * scale, z, w * 1.14, 0.29 * scale, d * 1.22);
+  parts.add('box', '#8C6B57', x - w * 0.31, y + h + 0.19 * scale, z - d * 0.16, 0.1, 0.35, 0.12);
+  for (const dx of [-0.3, 0, 0.3]) {
+    parts.add('box', '#455B66', x + w * dx, y + h * 0.53, z + d * 0.5, w * 0.14, h * 0.43, 0.015);
+  }
+  if (variant % 3 === 0 || scale > 1) {
+    parts.add('box', '#294558', x + w * 0.16, y + h + 0.16 * scale, z + d * 0.24, w * 0.46, 0.035, d * 0.42, 0.67);
+    parts.add('box', '#FAF2D7', x - w * 0.23, y + h + 0.09 * scale, z + d * 0.3, w * 0.18, 0.17, d * 0.36);
+    parts.add('roof', roof, x - w * 0.23, y + h + 0.21 * scale, z + d * 0.3, d * 0.41, 0.1, w * 0.25, 0, Math.PI / 2);
+  }
+}
+
+function makeFacade() {
+  return makeTexture(256, 512, ctx => {
+    ctx.fillStyle = '#D1D9D4';
+    ctx.fillRect(0, 0, 256, 512);
+    for (let i = 0; i < 8; i++) for (let j = 0; j < 16; j++) {
+      ctx.fillStyle = ['#3E5866', '#5D7883', '#7B9698', '#435F70'][(i * j + j + i * 3) % 4];
+      ctx.fillRect(i * 32 + 2, j * 32 + 3, 28, 26);
+      ctx.fillStyle = '#FFFFFF38';
+      ctx.fillRect(i * 32 + 2, j * 32 + 3, 28, 4);
+    }
+  });
+}
+
+function tower(group: THREE.Group, parts: ModelParts, facade: THREE.Texture,
+    x: number, y: number, z: number, h: number, variant: number) {
+  const shell = new THREE.MeshStandardMaterial({ map: facade, metalness: 0.15, roughness: 0.29 });
+  let width = 1.18;
+  const tiers = h > 2.3 ? [0.61, 0.39] : [1];
+  for (const fraction of tiers) {
+    const height = h * fraction;
+    const block = new THREE.Mesh(new THREE.BoxGeometry(width, height, width * 0.83), shell);
+    block.castShadow = block.receiveShadow = true;
+    block.position.set(x, y + height / 2, z);
+    group.add(block);
+    y += height;
+    parts.add('box', '#E6E3DC', x, y, z, width + 0.08, 0.085, width * 0.88);
+    for (const sign of [-1, 1]) {
+      parts.add('box', '#C3C8C2', x + sign * width * 0.48, y - height / 2, z, 0.06, height, width * 0.86);
+    }
+    width *= 0.8;
+  }
+  if (variant % 4 === 0) {
+    parts.add('round', '#365453', x, y + 0.062, z, 0.74, 0.04, 0.74);
+    for (const dx of [-0.13, 0.13]) parts.add('box', '#FFFBE5', x + dx, y + 0.09, z, 0.065, 0.02, 0.4);
+    parts.add('box', '#FFFBE5', x, y + 0.09, z, 0.29, 0.02, 0.065);
+  } else if (variant % 4 === 1) {
+    parts.add('round', '#695743', x, y + 0.24, z, 0.32, 0.38, 0.32);
+    parts.add('fir', '#385C5A', x, y + 0.48, z, 0.42, 0.13, 0.42);
+  } else {
+    for (const dx of [-0.17, 0.17]) {
+      parts.add('box', '#939E9E', x + dx, y + 0.12, z, 0.28, 0.2, 0.4);
+      parts.add('round', '#293E46', x + dx, y + 0.23, z, 0.2, 0.03, 0.2);
+    }
+  }
+  if (h > 2.5) {
+    parts.add('round', '#536067', x - 0.3, y + 0.36, z - 0.25, 0.04, 0.66, 0.04);
+    parts.add('lamp', '#FF4520', x - 0.3, y + 0.71, z - 0.25, 0.105, 0.105, 0.105);
+  }
+}
+
+function bridge(parts: ModelParts, basin: ReturnType<typeof buildBasin>, u: number, truss: boolean) {
+  const start = basin.left(u) - 0.55, end = basin.right(u) + 0.55;
+  const length = end - start;
+  const yaw = basin.eastWest ? -Math.PI / 2 : 0;
+  const center = basin.point(u, (start + end) / 2);
+  const steel = truss ? '#905343' : '#346665';
+  parts.add('box', '#A69D89', center.x, 0.1, center.y, length, 0.2, 0.76, 0, yaw);
+  for (let i = 1; i < 4; i++) {
+    const p = basin.point(u, start + length * i / 4);
+    parts.add('box', '#8F9085', p.x, -0.27, p.y, 0.21, 0.72, 0.72, 0, yaw);
+  }
+  const steps = 12;
+  const arch = (i: number) => 0.26 + (truss ? (i % 2) * 0.58 : Math.sin(Math.PI * i / steps) * 0.88);
+  for (const side of [-0.34, 0.34]) {
+    parts.add('box', steel, center.x + (basin.eastWest ? side : 0), truss ? 0.84 : 0.29,
+      center.y + (basin.eastWest ? 0 : side), length, 0.065, 0.06, 0, yaw);
+    for (let i = 0; i < steps; i++) {
+      const p = basin.point(u + side, start + (i + 0.5) * length / steps);
+      const dy = arch(i + 1) - arch(i);
+      const mid = arch(i) + dy / 2;
+      parts.add('box', steel, p.x, mid, p.y, Math.hypot(length / steps, dy) + 0.035, 0.072, 0.064,
+        0, yaw, Math.atan2(dy, length / steps));
+      if (!truss) parts.add('box', steel, p.x, mid / 2 + 0.1, p.y, 0.036, mid - 0.2, 0.036);
+    }
+  }
+}
+
+function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: THREE.Texture, tasks: MissionTask[]) {
+  const basin = buildBasin(group, scenario, ripples);
+  const parts = new ModelParts();
+  const elevation = buildTerraces(group, parts, scenario);
+  let seed = 2308;
+  const random = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  const reserved = [...tasks.map(t => t.coord), ...scenario.drones.map(d => d.depot)]
+    .map(p => gridToWorld(p.x, p.y));
+  const available = (x: number, z: number, margin: number) => {
+    const p = basin.point(x, z);
+    return (p.y < basin.left(p.x) - margin || p.y > basin.right(p.x) + margin)
+      && reserved.every(r => Math.hypot(x - r.x, z - r.z) > margin + 0.82);
+  };
+  const avenues = [-12, -6, 0, 6, 12];
+  const streets = [-8, -4, 0, 4, 8];
+  for (const vertical of [true, false]) {
+    const extent = vertical ? 12 : 18;
+    for (const street of vertical ? avenues : streets) {
+      for (let i = -extent + 0.25; i < extent; i += 0.5) {
+        const x = vertical ? street : i, z = vertical ? i : street;
+        const p = basin.point(x, z);
+        if (p.y > basin.left(p.x) && p.y < basin.right(p.x)) continue;
+        const y = elevation(x, z);
+        parts.add('box', '#B3AEA1', x, y - 0.05, z, vertical ? 0.42 : 0.5, 0.13, vertical ? 0.5 : 0.42);
+        parts.add('box', '#FFF9E6', x, y + 0.021, z, vertical ? 0.025 : 0.22, 0.012, vertical ? 0.22 : 0.025);
+      }
+    }
+  }
+  if (!basin.coastal) {
+    bridge(parts, basin, basin.eastWest ? -6 : -4, false);
+    bridge(parts, basin, basin.eastWest ? 6 : 4, true);
+  }
+
+  function tree(x: number, z: number, size: number) {
+    const y = elevation(x, z);
+    const color = ['#2B5944', '#467156', '#7D914B', '#A0A55B', '#C48B37', '#46644B'][Math.floor(random() * 6)];
+    const fir = random() < 0.42;
+    if (!available(x, z, 0.19)) return;
+    parts.add('round', '#795C40', x, y + size * 0.23, z, 0.07, size * 0.47, 0.07);
+    parts.add(fir ? 'fir' : 'ball', color, x, y + size * 0.61, z, size * 0.62, size * 0.87, size * 0.62);
+    if (fir) parts.add('fir', color, x, y + size * 0.89, z, size * 0.47, size * 0.82, size * 0.47);
+  }
+  const facade = makeFacade();
+  const centerX = basin.coastal ? 4 : 10;
+  for (let blockX = -15; blockX <= 15; blockX += 6) {
+    for (let blockZ = -10; blockZ <= 10; blockZ += 4) {
+      // A new task only displaces scenery on its own lot.
+      seed = (blockX + 18) * 20593 + (blockZ + 12) * 7307;
+      const park = random() < (blockX < -6 ? 0.64 : 0.22);
+      for (const dx of [-1.62, 0, 1.62]) for (const dz of [-0.84, 0.84]) {
+        const x = blockX + dx, z = blockZ + dz;
+        seed = Math.round((x + 18) * 34139 + (z + 12) * 6431);
+        const serial = Math.floor(random() * 160);
+        const radius = Math.hypot(x - centerX, z + 2);
+        const y = elevation(x, z);
+        if (!available(x, z, 0.78)) continue;
+        if (radius < 4.3 && random() < 0.84) {
+          tower(group, parts, facade, x, y, z, 1.15 + (1 - radius / 5) * (2 + random() * 2.8), serial);
+        } else if (!park && random() < 0.79) {
+          house(parts, x, y, z, serial, 0.86 + random() * 0.35);
+          parts.add('box', '#778755', x, y + 0.09, z + 0.59, 1.05, 0.18, 0.12);
+          tree(x + 0.61, z - 0.27, 0.54 + random() * 0.35);
+        } else {
+          const count = 2 + Math.floor(random() * 5);
+          for (let k = 0; k < count; k++) tree(x + random() - 0.5, z + random() - 0.5, 0.51 + random() * 0.7);
+        }
+      }
+    }
+  }
+  seed = 15741;
+  for (let u = basin.eastWest ? -17 : -11; u < (basin.eastWest ? 17 : 11); u += 0.34) {
+    if (Math.abs(u % (basin.eastWest ? 6 : 4)) < 0.6) continue;
+    for (const sign of basin.coastal ? [-1] : [-1, 1]) {
+      const bank = sign < 0 ? basin.left(u) : basin.right(u);
+      const p = basin.point(u, bank + sign * (0.35 + random() * 0.37));
+      tree(p.x, p.y, 0.38 + random() * 0.54);
+    }
+  }
+  parts.mount(group);
+  return elevation;
+}
+
+// Local forward is -Z. Navigation lights stay on the craft's port and starboard sides.
+class DroneModel3D extends THREE.Group {
+  private rotors: THREE.Mesh[] = [];
+  private lights: THREE.Mesh[] = [];
+  private heading = 0;
+
+  constructor(id: DroneId, livery: string) {
+    super();
+    const parts = new ModelParts();
+    const carbon = makeTexture(32, 32, ctx => {
+      ctx.fillStyle = '#202C37';
+      ctx.fillRect(0, 0, 32, 32);
+      ctx.fillStyle = '#39444A';
+      ctx.fillRect(0, 0, 16, 16);
+      ctx.fillRect(16, 16, 16, 16);
+    });
+    carbon.repeat.set(7, 13);
+    const body = new THREE.Mesh(new RoundedBoxGeometry(0.79, 0.47, 1.33, 3, 0.18),
+      new THREE.MeshStandardMaterial({ map: carbon, roughness: 0.36, metalness: 0.25 }));
+    body.castShadow = true;
+    this.add(body);
+    const accent = id === 'K01' || id === 'K03' ? '#FF502B' : '#124DCE';
+    const graphite = '#1E2931', white = '#FFF9E9';
+    parts.add('box', white, 0, 0.21, 0.04, 0.57, 0.13, 1.04);
+    parts.add('box', livery, 0, 0.29, 0.12, 0.43, 0.04, 0.63);
+    parts.add('box', accent, 0, 0.23, -0.48, 0.62, 0.1, 0.19);
+    const blade = new THREE.BoxGeometry(1.19, 0.026, 0.087);
+    const blur = new THREE.MeshBasicMaterial({ color: '#2D414D', transparent: true, opacity: 0.26,
+      depthWrite: false, side: THREE.DoubleSide });
+    for (const side of [-1, 1]) {
+      parts.add('box', graphite, side * 0.35, -0.33, 0.04, 0.066, 0.35, 0.078, 0, 0, side * 0.28);
+      parts.add('box', graphite, side * 0.4, -0.49, 0.04, 0.08, 0.065, 0.82);
+      for (const end of [-1, 1]) {
+        const x = side * 0.97, z = end * 0.83;
+        parts.add('box', graphite, x * 0.56, 0.04, z * 0.56, 1.15, 0.13, 0.16, 0, -side * end * 0.71);
+        parts.add('box', accent, x * 0.69, 0.11, z * 0.69, 0.3, 0.045, 0.17, 0, -side * end * 0.71);
+        parts.add('round', graphite, x, 0.07, z, 0.32, 0.28, 0.32);
+        parts.add('round', '#B7BFC4', x, 0.21, z, 0.27, 0.12, 0.27);
+        parts.add('round', accent, x, 0.32, z, 0.14, 0.09, 0.14);
+        const rotor = new THREE.Mesh(blade, new THREE.MeshBasicMaterial({ color: graphite, transparent: true, opacity: 0.68 }));
+        rotor.position.set(x, 0.29, z);
+        const disc = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.61, 36), blur);
+        disc.rotation.x = -Math.PI / 2;
+        rotor.add(disc);
+        this.rotors.push(rotor);
+        this.add(rotor);
+      }
+    }
+    parts.add('round', '#5096C2', 0, 0, -0.67, 0.19, 0.1, 0.19, Math.PI / 2);
+    if (id === 'K01') {
+      parts.add('ball', '#394551', 0, -0.31, -0.46, 0.58, 0.48, 0.52);
+      for (const side of [-1, 1]) parts.add('round', side === 1 ? '#FFA44F' : '#577ABB',
+        side * 0.11, -0.33, -0.68, 0.17, 0.1, 0.17, Math.PI / 2);
+    } else if (id === 'K03') {
+      parts.add('round', white, 0, 0.44, 0.03, 0.43, 0.26, 0.43);
+      parts.add('round', '#107A91', 0, 0.46, 0.03, 0.45, 0.095, 0.45);
+    } else if (id === 'K04') {
+      parts.add('round', graphite, 0, 0.58, 0.27, 0.055, 0.6, 0.055);
+      parts.add('ball', white, 0, 0.86, 0.27, 0.33, 0.22, 0.33);
+    }
+    parts.mount(this);
+    for (const [index, color] of ['#FF1E11', '#00FF89', '#FFFFFF'].entries()) {
+      const led = new THREE.Mesh(new THREE.SphereGeometry(0.088, 8, 6),
+        new THREE.MeshBasicMaterial({ color, toneMapped: false }));
+      led.position.set(index === 2 ? 0 : (index ? 1.09 : -1.09), 0.13, index === 2 ? 0.63 : -0.85);
+      this.lights.push(led);
+      this.add(led);
+    }
+    this.rotation.order = 'YXZ';
+    this.heading = id === 'K03' ? -0.78 : -1.99;
+    this.rotation.y = this.heading;
+  }
+
+  fly(vx: number, vz: number, seconds: number, dt: number, reduced: boolean) {
+    const moving = Math.hypot(vx, vz) > 0.001;
+    if (moving) this.heading = Math.atan2(-vx, -vz);
+    const delta = this.heading - this.rotation.y;
+    const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+    const weight = reduced ? 1 : 1 - Math.exp(-dt * 7);
+    this.rotation.y += turn * weight;
+    this.rotation.x += ((moving && !reduced ? -0.12 : 0) - this.rotation.x) * weight;
+    this.rotation.z += ((reduced ? 0 : clamp(turn, -0.35, 0.35)) - this.rotation.z) * weight;
+    this.rotors.forEach((rotor, i) => {
+      rotor.rotation.y = i * 0.93 + (reduced ? 0 : seconds * (i === 1 || i === 2 ? -42 : 42));
+    });
+    this.lights.forEach((led, i) => {
+      led.visible = reduced || seconds % 1.45 < (i === 2 ? 0.15 : 0.98);
+    });
+  }
+}
+
+function corridor(curve: THREE.CurvePath<THREE.Vector3>, color: string, returning: boolean) {
+  const length = curve.getLength();
+  const geo = new THREE.TubeGeometry(curve, Math.max(36, Math.ceil(length * 10)),
+    returning ? 0.065 : 0.128, 8, false);
+  const texture = makeTexture(256, 128, ctx => {
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, returning ? 149 : 256, 128);
+    if (!returning) {
+      ctx.strokeStyle = '#FFFFFFE0';
+      ctx.lineWidth = 9;
+      for (const center of [32, 96]) {
+        ctx.beginPath();
+        ctx.moveTo(96, center - 32);
+        ctx.lineTo(119, center);
+        ctx.lineTo(96, center + 32);
+        ctx.stroke();
+      }
+    }
+  });
+  texture.repeat.x = Math.max(1, length / (returning ? 0.82 : 3.7));
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    map: texture, transparent: true, opacity: returning ? 0.74 : 0.93, depthWrite: false, toneMapped: false,
+  }));
+  mesh.renderOrder = returning ? 2 : 3;
+  if (!returning) {
+    const glow = new THREE.Mesh(new THREE.TubeGeometry(curve, geo.parameters.tubularSegments, 0.205, 6),
+      new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false, opacity: 0.19 }));
+    mesh.add(glow);
+  }
+  return mesh;
+}
+
+function disposeContents(group: THREE.Object3D, shadows: CSM, shared: THREE.Texture[] = []) {
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  group.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh || obj instanceof THREE.Line)) return;
+    if (obj instanceof THREE.InstancedMesh) obj.dispose();
+    obj.geometry.dispose();
+    const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const mat of list) materials.add(mat);
+  });
+  for (const mat of materials) {
+    shadows.shaders.delete(mat);
+    for (const value of Object.values(mat)) {
+      if (value instanceof THREE.Texture && !shared.includes(value)) textures.add(value);
+    }
+    mat.dispose();
+  }
+  for (const texture of textures) texture.dispose();
+  group.clear();
+}
+
 function createTerrainTopTexture(scenario: ScenarioPreset): THREE.CanvasTexture {
   const cw = 1440;
   const ch = 960;
@@ -315,24 +797,6 @@ function createTerrainTopTexture(scenario: ScenarioPreset): THREE.CanvasTexture 
     ctx.fillText(`${(x / 10).toFixed(1)} km`, (x + 0.5) * sx, ch - 18);
   }
 
-  // Etched 1 km scale bar at bottom-left corner of slab
-  const barW = 10 * sx;
-  const barX = 48;
-  const barY = ch - 72;
-  const segW = barW / 4;
-  for (let i = 0; i < 4; i++) {
-    ctx.fillStyle = i % 2 === 0 ? PALETTE.ink : '#FFFFFF';
-    ctx.fillRect(barX + i * segW, barY, segW, 10);
-    ctx.strokeStyle = PALETTE.ink;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(barX + i * segW, barY, segW, 10);
-  }
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = PALETTE.ink;
-  ctx.font = '700 20px "JetBrains Mono", monospace';
-  ctx.fillText('1 km', barX + barW + 14, barY + 5);
-
   // North arrow etched at top-right corner
   const nx = cw - 62;
   const ny = 66;
@@ -356,45 +820,20 @@ function createTerrainTopTexture(scenario: ScenarioPreset): THREE.CanvasTexture 
 }
 
 // Animated water flow texture
-function createWaterFlowTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#89C5D7';
-  ctx.fillRect(0, 0, size, size);
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
-  ctx.lineWidth = 2;
-  ctx.lineCap = 'round';
-  for (let i = 0; i < 28; i++) {
-    const x = ((i * 47) % size);
-    const y = ((i * 83) % size);
-    const len = 24 + (i % 4) * 14;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + 4, y + len);
-    ctx.stroke();
-  }
-
-  ctx.strokeStyle = 'rgba(110, 175, 198, 0.38)';
-  ctx.lineWidth = 3;
-  for (let i = 0; i < 16; i++) {
-    const x = ((i * 61 + 19) % size);
-    const y = ((i * 53 + 11) % size);
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x - 3, y + 32);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(1.2, 1.8);
-  return tex;
+function createWaterFlowTexture() {
+  const texture = makeTexture(256, 256, ctx => {
+    const image = ctx.createImageData(256, 256);
+    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+      const u = x * Math.PI / 128, v = y * Math.PI / 128;
+      const wave = Math.sin(15 * v + 2 * Math.sin(3 * u + v)) + 0.5 * Math.cos(23 * v + 8 * u + Math.cos(9 * u));
+      const i = (y * 256 + x) * 4;
+      image.data[i] = image.data[i + 1] = image.data[i + 2] = 209 + wave * 30;
+      image.data[i + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+  });
+  texture.colorSpace = THREE.NoColorSpace;
+  return texture;
 }
 
 // Hatched 14% crimson footprint texture for No-Fly Zone floor
@@ -438,46 +877,10 @@ function createShadowDiscTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-// Smooth organic Three.js Shape from grid polygon (mapped x -> x, y -> -z so rotateX(-PI/2) aligns with worldXZ)
-function buildSmoothRiverShape(poly: GridCoord[], expand = 0): THREE.Shape {
-  const raw = poly.map((pt) => new THREE.Vector2(pt.x - GRID_HALF_X, -(pt.y - GRID_HALF_Z)));
-  let cx = 0;
-  let cy = 0;
-  for (const p of raw) {
-    cx += p.x;
-    cy += p.y;
-  }
-  cx /= raw.length;
-  cy /= raw.length;
-
-  const pts = expand
-    ? raw.map((p) => {
-        const dx = p.x - cx;
-        const dy = p.y - cy;
-        const len = Math.hypot(dx, dy) || 1;
-        return new THREE.Vector2(p.x + (dx / len) * expand, p.y + (dy / len) * expand);
-      })
-    : raw;
-
-  const shape = new THREE.Shape();
-  const last = pts[pts.length - 1];
-  const firstMid = last.clone().add(pts[0]).multiplyScalar(0.5);
-  shape.moveTo(firstMid.x, firstMid.y);
-  for (let i = 0; i < pts.length; i++) {
-    const curr = pts[i];
-    const next = pts[(i + 1) % pts.length];
-    const mid = curr.clone().add(next).multiplyScalar(0.5);
-    shape.quadraticCurveTo(curr.x, curr.y, mid.x, mid.y);
-  }
-  shape.closePath();
-  return shape;
-}
-
 // Build miniature architectural building/structure mesh for a task site
 function createSiteMiniature(task: MissionTask): THREE.Group {
   const group = new THREE.Group();
   const name = task.name.toLowerCase();
-  const whiteMat = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.72, metalness: 0.04 });
   const stoneMat = new THREE.MeshStandardMaterial({ color: '#E6E2D8', roughness: 0.85, metalness: 0.02 });
   const darkMat = new THREE.MeshStandardMaterial({ color: '#2B2D32', roughness: 0.65, metalness: 0.15 });
   const accentColor = task.priority === 'P1' ? PALETTE.action : task.priority === 'P2' ? '#141517' : '#6B6860';
@@ -498,18 +901,19 @@ function createSiteMiniature(task: MissionTask): THREE.Group {
     const tip = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 12), accentMat);
     tip.position.y = 1.56;
     group.add(tip);
-  } else if (name.includes('spillway') || name.includes('dam') || name.includes('culvert')) {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.55, 0.45), stoneMat);
-    wall.position.y = 0.35;
-    wall.castShadow = true;
-    wall.receiveShadow = true;
-    group.add(wall);
-    for (const bx of [-0.36, 0, 0.36]) {
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.62, 0.64), whiteMat);
-      fin.position.set(bx, 0.38, 0.04);
-      fin.castShadow = true;
-      group.add(fin);
+  } else if (/pump|intake|switchyard|spillway|dam|culvert|fuel/.test(name)) {
+    const parts = new ModelParts();
+    const roof = name.includes('pump') ? '#B28350' : name.includes('intake') ? '#2D5A58' : '#4A7C7A';
+    parts.add('box', '#B5B4AA', 0, 0.41, 0, 1.05, 0.69, 0.78);
+    parts.add('roof', roof, 0, 0.84, 0, 1.21, 0.22, 0.95);
+    for (let i = -7; i <= 7; i++) for (const sign of [-1, 1]) {
+      parts.add('box', '#87A6A0', i * 0.078, 0.85, sign * 0.24, 0.021, 0.032, 0.53, sign * 0.43);
     }
+    for (const dx of [-0.36, 0, 0.36]) {
+      parts.add('box', '#36464A', dx, 0.36, 0.398, 0.22, 0.55, 0.025);
+      parts.add('box', '#E6E0D3', dx - 0.13, 0.36, 0.47, 0.094, 0.62, 0.2);
+    }
+    parts.mount(group);
   } else if (name.includes('ferry') || name.includes('jetty') || name.includes('breakwater') || name.includes('riverbank')) {
     const deck = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.1, 0.52), stoneMat);
     deck.position.y = 0.28;
@@ -524,23 +928,9 @@ function createSiteMiniature(task: MissionTask): THREE.Group {
       }
     }
   } else {
-    // Crisp multi-block architectural model (school, clinic, pump house, etc.)
-    const mainH = name.includes('clinic') ? 0.72 : name.includes('school') ? 0.56 : 0.6;
-    const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.76, mainH, 0.56), whiteMat);
-    b1.position.set(-0.08, 0.08 + mainH / 2, 0);
-    b1.castShadow = true;
-    b1.receiveShadow = true;
-    group.add(b1);
-
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(0.36, mainH * 0.62, 0.42), stoneMat);
-    wing.position.set(0.32, 0.08 + (mainH * 0.62) / 2, 0.14);
-    wing.castShadow = true;
-    group.add(wing);
-
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.06, 0.62), accentMat);
-    roof.position.set(-0.08, 0.11 + mainH, 0);
-    roof.castShadow = true;
-    group.add(roof);
+    const parts = new ModelParts();
+    house(parts, 0, 0.08, 0, name.includes('clinic') ? 1 : 0, 1.42);
+    parts.mount(group);
   }
 
   return group;
@@ -556,7 +946,8 @@ function buildElevatedCurve(pts: GridCoord[], altitude: number): THREE.CurvePath
     const b = pts[i];
     const c = pts[i + 1];
     const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-    if (Math.abs(cross) > 0.01) clean.push(b);
+    const dot = (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y);
+    if (Math.abs(cross) > 0.01 || dot < 0) clean.push(b);
   }
   clean.push(pts[pts.length - 1]);
 
@@ -575,7 +966,7 @@ function buildElevatedCurve(pts: GridCoord[], altitude: number): THREE.CurvePath
     const next = v[i + 1];
     const d1 = prev.distanceTo(curr);
     const d2 = curr.distanceTo(next);
-    const r = Math.min(0.65, d1 * 0.42, d2 * 0.42);
+    const r = Math.min(1.65, d1 * 0.48, d2 * 0.48);
     if (r < 0.08) {
       path.add(new THREE.LineCurve3(cursor, curr));
       cursor = curr;
@@ -623,40 +1014,16 @@ function splitPlanGridCoords(plan: DronePlan) {
   return { transit, returnLeg };
 }
 
-function getLiveDroneTelemetry3D(plan: DronePlan, drone: DroneSpec, t: number) {
-  let distanceCells = 0;
-  let scansDone = 0;
-  let activeHoldRemainingSec = 0;
-  let activeHoldTotalSec = 0;
-  let activeScanTaskId: string | null = null;
-  let vx = 0;
-  let vz = 0;
-
-  for (const seg of plan.segments) {
-    if (t <= seg.startSec) break;
-    const dt = Math.max(0.001, seg.endSec - seg.startSec);
-    const frac = clamp((t - seg.startSec) / dt, 0, 1);
-    if (seg.kind === 'transit' || seg.kind === 'return') {
-      distanceCells += Math.hypot(seg.to.x - seg.from.x, seg.to.y - seg.from.y) * frac;
-      if (t >= seg.startSec && t < seg.endSec) {
-        vx = (seg.to.x - seg.from.x) / dt;
-        vz = (seg.to.y - seg.from.y) / dt;
-      }
-    } else if (seg.kind === 'scan') {
-      scansDone += frac;
-      if (t >= seg.startSec && t < seg.endSec && seg.taskId) {
-        activeScanTaskId = seg.taskId;
-      }
-    } else if (seg.kind === 'hold' && t >= seg.startSec && t < seg.endSec) {
-      activeHoldRemainingSec = Math.max(0, seg.endSec - t);
-      activeHoldTotalSec = Math.max(plan.holdSec, seg.endSec - seg.startSec);
-    }
-  }
-
-  const distKm = (distanceCells * CELL_SIZE_M) / 1000;
-  const whUsed = distKm * drone.burnWhPerKm + scansDone * drone.scanWh;
-  const remainingPct = clamp(drone.initialChargePct - (whUsed / drone.batteryWh) * 100, 0, 100);
-  return { remainingPct, activeHoldRemainingSec, activeHoldTotalSec, activeScanTaskId, vx, vz };
+function getLiveDroneTelemetry3D(plan: DronePlan, t: number) {
+  const segment = plan.segments.find(s => t >= s.startSec && t < s.endSec);
+  const moving = segment?.kind === 'transit' || segment?.kind === 'return';
+  return {
+    vx: moving ? segment.to.x - segment.from.x : 0,
+    vz: moving ? segment.to.y - segment.from.y : 0,
+    activeScanTaskId: segment?.kind === 'scan' ? segment.taskId : null,
+    activeHoldRemainingSec: segment?.kind === 'hold' ? segment.endSec - t : 0,
+    descent: segment?.kind === 'return' ? 0.72 : 0,
+  };
 }
 
 function sensorColor(sensor: SensorType, fallback: string): string {
@@ -683,18 +1050,16 @@ export interface AirspaceScene3DProps {
 
 interface DroneVisual {
   id: DroneId;
-  sprite: THREE.Sprite;
+  craft: DroneModel3D;
   haloRing: THREE.Mesh;
   shadowDisc: THREE.Mesh;
   scanCone: THREE.Mesh;
   holdRing: THREE.Mesh;
-  lastFacingX: number;
-  baseMat: THREE.SpriteMaterial;
 }
 
 interface AnimatedTube {
   droneId: DroneId;
-  mesh: THREE.Mesh;
+  mesh: ReturnType<typeof corridor>;
   totalIndices: number;
   isReturn: boolean;
 }
@@ -751,7 +1116,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.06;
+      renderer.toneMappingExposure = 1.17;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.domElement.style.display = 'block';
       renderer.domElement.style.width = '100%';
@@ -765,44 +1130,41 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       scene.fog = new THREE.Fog(PALETTE.vellum, 140, 320);
 
       // Camera
-      const camera = new THREE.PerspectiveCamera(36, 1.6, 0.5, 420);
+      const camera = new THREE.PerspectiveCamera(38, 1.6, 0.5, 420);
 
       // OrbitControls
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
       controls.dampingFactor = 0.08;
       controls.minDistance = 16;
-      controls.maxDistance = 210;
+      controls.maxDistance = 260;
       controls.maxPolarAngle = Math.PI / 2.15;
-      controls.minPolarAngle = 0.02;
+      controls.minPolarAngle = 0.0001;
       controls.panSpeed = 0.9;
 
       const getPose = (mode: '3d' | 'top', w: number, h: number) => {
-        const aspect = Math.max(0.38, w / Math.max(1, h));
-        const halfV = THREE.MathUtils.degToRad(36 / 2);
-        const tanV = Math.tan(halfV);
-        const halfBoardW = 20.8; // full 36 slab + plinth + drone overhang margins
-        const halfBoardD = 14.5; // full 24 slab + HUD vertical margin
-        const distFitW = halfBoardW / (tanV * aspect);
-
-        if (mode === 'top') {
-          const distFitH = halfBoardD / (tanV * 0.78);
-          const d = Math.max(distFitW, distFitH) * 1.05;
-          // Keep pos.z > target.z so North (-Z) ALWAYS stays upright at top of screen!
-          return {
-            pos: new THREE.Vector3(0, d, 0.35),
-            target: new THREE.Vector3(0, 0, 0),
-          };
+        const aspect = w / Math.max(1, h);
+        const top = mode === 'top';
+        const pitch = THREE.MathUtils.degToRad(top ? 89.99 : aspect < 0.86 ? 44 : 39);
+        const yaw = top ? 0 : THREE.MathUtils.degToRad(aspect < 0.86 ? -88 : -12);
+        const direction = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch),
+          Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+        const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+        const up = new THREE.Vector3().crossVectors(direction, right);
+        const tangent = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+        const safeHeight = Math.max(0.5, 1 - (w < 768 ? 222 : 134) / h);
+        const target = new THREE.Vector3(0, 0, 0);
+        if (!top) target.addScaledVector(direction.clone().setY(0).normalize(), 2.45);
+        // Fit the projected corners including the near rim, which is larger in perspective.
+        let distance = 0;
+        for (const x of [-18.6, 18.6]) for (const z of [-12.6, 12.6]) {
+          for (const y of [-1.82, 1.25]) {
+            const corner = new THREE.Vector3(x, y, z).sub(target);
+            const fit = Math.max(Math.abs(corner.dot(right)) / (aspect * 0.96), Math.abs(corner.dot(up)) / safeHeight);
+            distance = Math.max(distance, corner.dot(direction) + fit / tangent);
+          }
         }
-
-        // Dramatic ~42° architectural perspective over basin, guaranteed to fit full slab at any aspect ratio
-        const tiltRad = THREE.MathUtils.degToRad(42);
-        const distFitH = (halfBoardD * Math.cos(tiltRad) + 4.5 * Math.sin(tiltRad)) / (tanV * 0.62);
-        const d = Math.max(distFitW * 1.04, distFitH) * 1.04;
-        return {
-          pos: new THREE.Vector3(0, d * Math.cos(tiltRad), d * Math.sin(tiltRad) + 0.6),
-          target: new THREE.Vector3(0, 0.1, 0.6),
-        };
+        return { pos: target.clone().addScaledVector(direction, distance), target };
       };
 
       const initialPose = getPose(cameraModeRef.current, container.clientWidth || 1024, container.clientHeight || 768);
@@ -833,28 +1195,25 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         cameraAnimRef.current = null;
       });
 
-      // Soft Daylight Studio Lighting + Real Shadows
-      const hemi = new THREE.HemisphereLight('#FFFFFF', '#DCD8CC', 1.12);
-      scene.add(hemi);
-
-      const sun = new THREE.DirectionalLight('#FFF9EE', 1.42);
-      sun.position.set(22, 36, 18);
-      sun.castShadow = true;
-      sun.shadow.mapSize.width = 2048;
-      sun.shadow.mapSize.height = 2048;
-      sun.shadow.camera.near = 5;
-      sun.shadow.camera.far = 95;
-      sun.shadow.camera.left = -26;
-      sun.shadow.camera.right = 26;
-      sun.shadow.camera.top = 20;
-      sun.shadow.camera.bottom = -20;
-      sun.shadow.bias = -0.0006;
-      sun.shadow.radius = 2.5;
-      scene.add(sun);
-
-      const fill = new THREE.DirectionalLight('#D9EDF5', 0.48);
-      fill.position.set(-24, 18, -16);
-      scene.add(fill);
+      const shadows = new CSM({
+        camera, parent: scene, cascades: 2, mode: 'uniform', maxFar: 85,
+        shadowMapSize: window.innerWidth < 640 ? 1024 : 2048, shadowBias: -0.0005,
+        lightDirection: new THREE.Vector3(0.52, -1, -0.46).normalize(),
+        lightIntensity: 1.4, lightFar: 350, lightMargin: 45,
+      });
+      for (const sun of shadows.lights) {
+        sun.color.set('#FFFDF6');
+        sun.shadow.radius = 3.5;
+        sun.shadow.normalBias = 0.022;
+      }
+      const lightMeshes = (root: THREE.Object3D) => {
+        root.traverse(obj => {
+          if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial
+              && !shadows.shaders.has(obj.material)) shadows.setupMaterial(obj.material);
+        });
+      };
+      scene.add(new THREE.AmbientLight('#DCE4EC', 0.65));
+      scene.add(new THREE.HemisphereLight('#FFFDF6', '#FFDBAF', 1.02));
 
       // Matte Studio Floor receiving diorama drop shadow
       const studioFloor = new THREE.Mesh(
@@ -890,28 +1249,9 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       const waterTex = createWaterFlowTexture();
       const hatchTex = createHatchTexture();
       const shadowDiscTex = createShadowDiscTexture();
-      let droneCutoutTex: THREE.CanvasTexture | null = null;
-      let terrainTopTex: THREE.CanvasTexture | null = null;
-
-      // Diorama plinth base (warm matte architectural stone)
-      const slabSideMat = new THREE.MeshStandardMaterial({ color: '#E4DFD2', roughness: 0.88, metalness: 0.02 });
-      const plinthMat = new THREE.MeshStandardMaterial({ color: '#D7D1C2', roughness: 0.92, metalness: 0.01 });
-      const topMat = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.9, metalness: 0.01 });
-
-      const slabMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(GRID_COLS, 1.4, GRID_ROWS),
-        [slabSideMat, slabSideMat, topMat, plinthMat, slabSideMat, slabSideMat],
-      );
-      slabMesh.position.y = -0.7;
-      slabMesh.castShadow = true;
-      slabMesh.receiveShadow = true;
-      terrainGroup.add(slabMesh);
-
-      const lowerPlinth = new THREE.Mesh(new THREE.BoxGeometry(GRID_COLS + 1.2, 0.42, GRID_ROWS + 1.2), plinthMat);
-      lowerPlinth.position.y = -1.61;
-      lowerPlinth.castShadow = true;
-      lowerPlinth.receiveShadow = true;
-      terrainGroup.add(lowerPlinth);
+      buildFrame(terrainGroup);
+      lightMeshes(scene);
+      let groundHeight = (_x: number, _z: number) => 0;
 
       // Dynamic water & contour layer containers
       const scenarioReliefGroup = new THREE.Group();
@@ -955,6 +1295,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         depthTest: false,
       });
       const laserMesh = new THREE.Mesh(laserGeo, laserMat);
+      const laserGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 1, 12),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.29, depthWrite: false, depthTest: false }));
+      laserGlow.renderOrder = 34;
+      laserMesh.add(laserGlow);
       laserMesh.renderOrder = 35;
       laserMesh.visible = false;
       conflictGroup.add(laserMesh);
@@ -977,7 +1321,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       // Drone visuals keyed by ID
       const droneVisuals = new Map<DroneId, DroneVisual>();
       let animatedTubes: AnimatedTube[] = [];
-      let lastScenarioId = '';
+      let lastTerrainKey = '';
       let lastPlanRevision = -1;
       let animStartMs = performance.now();
       let lastTasksKey = '';
@@ -993,84 +1337,18 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         'pointer-events-none absolute z-20 hidden -translate-x-1/2 -translate-y-1/2 rounded px-2 py-0.5 font-mono text-[10px] font-semibold text-white shadow-lg whitespace-nowrap tabular-nums';
       overlay.appendChild(caliperPillEl);
 
-      // Rebuild terrain relief when scenario changes
-      const rebuildScenarioTerrain = (scenario: ScenarioPreset) => {
-        while (scenarioReliefGroup.children.length) {
-          const obj = scenarioReliefGroup.children.pop()!;
-          if (obj instanceof THREE.Mesh) {
-            obj.geometry.dispose();
-            if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-            else obj.material.dispose();
-          }
-        }
-        if (terrainTopTex) terrainTopTex.dispose();
-        terrainTopTex = createTerrainTopTexture(scenario);
-        topMat.map = terrainTopTex;
-        topMat.needsUpdate = true;
-
-        // Soft floodplain outer wash
-        const washShape = buildSmoothRiverShape(scenario.riverPolygon, 0.45);
-        const washGeo = new THREE.ShapeGeometry(washShape, 18);
-        const washMesh = new THREE.Mesh(
-          washGeo,
-          new THREE.MeshBasicMaterial({
-            color: PALETTE.water,
-            transparent: true,
-            opacity: 0.34,
-            depthWrite: false,
-          }),
-        );
-        washMesh.rotation.x = -Math.PI / 2;
-        washMesh.position.y = 0.015;
-        scenarioReliefGroup.add(washMesh);
-
-        // Translucent shimmering core river channel
-        const riverShape = buildSmoothRiverShape(scenario.riverPolygon, 0);
-        const riverGeo = new THREE.ShapeGeometry(riverShape, 24);
-        const riverMesh = new THREE.Mesh(
-          riverGeo,
-          new THREE.MeshPhysicalMaterial({
-            color: '#97CCDB',
-            map: waterTex,
-            roughness: 0.18,
-            metalness: 0.06,
-            transparent: true,
-            opacity: 0.88,
-            reflectivity: 0.7,
-          }),
-        );
-        riverMesh.rotation.x = -Math.PI / 2;
-        riverMesh.position.y = 0.036;
-        riverMesh.receiveShadow = true;
-        scenarioReliefGroup.add(riverMesh);
-
-        // Subtle terraced contour relief strips (#EAE6DC architectural paper layers)
-        scenario.contourPolylines.forEach((poly, idx) => {
-          if (poly.length < 2) return;
-          const elev = 0.06 + idx * 0.045;
-          const curve = new THREE.CatmullRomCurve3(poly.map((c) => gridToWorld(c.x, c.y, elev)));
-          const geo = new THREE.TubeGeometry(curve, 24, 0.16, 6, false);
-          geo.scale(1, 0.35, 1);
-          const ridge = new THREE.Mesh(
-            geo,
-            new THREE.MeshStandardMaterial({ color: '#EAE6DC', roughness: 0.92, metalness: 0 }),
-          );
-          ridge.receiveShadow = true;
-          ridge.castShadow = true;
-          scenarioReliefGroup.add(ridge);
-        });
-
-        // Depot markers
-        while (depotsGroup.children.length) {
-          const obj = depotsGroup.children.pop()!;
-          if (obj instanceof THREE.Mesh) obj.geometry.dispose();
-        }
+      const rebuildScenarioTerrain = (scenario: ScenarioPreset, tasks: MissionTask[]) => {
+        disposeContents(scenarioReliefGroup, shadows, [waterTex]);
+        disposeContents(depotsGroup, shadows);
+        groundHeight = populateValley(scenarioReliefGroup, scenario, waterTex, tasks);
+        lightMeshes(scenarioReliefGroup);
         for (const drone of scenario.drones) {
           const pad = new THREE.Mesh(
             new THREE.CylinderGeometry(0.58, 0.68, 0.07, 4),
             new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.75 }),
           );
           const wp = gridToWorld(drone.depot.x, drone.depot.y, 0.035);
+          wp.y += groundHeight(wp.x, wp.z);
           pad.position.copy(wp);
           pad.rotation.y = Math.PI / 4;
           pad.receiveShadow = true;
@@ -1081,24 +1359,18 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             new THREE.MeshBasicMaterial({ color: drone.color, side: THREE.DoubleSide }),
           );
           ring.rotation.x = -Math.PI / 2;
-          ring.position.set(wp.x, 0.078, wp.z);
+          ring.position.set(wp.x, wp.y + 0.043, wp.z);
           depotsGroup.add(ring);
         }
+        lightMeshes(depotsGroup);
       };
 
       const ensureDroneVisuals = (drones: DroneSpec[]) => {
-        for (const [idx, drone] of drones.entries()) {
+        for (const drone of drones) {
           if (droneVisuals.has(drone.id)) continue;
-          const baseMat = new THREE.SpriteMaterial({
-            color: 0xffffff,
-            transparent: true,
-            depthTest: true,
-          });
-          if (droneCutoutTex) baseMat.map = droneCutoutTex;
-          const sprite = new THREE.Sprite(baseMat);
-          sprite.scale.set(2.1 * DRONE_ASPECT, 2.1, 1);
-          sprite.renderOrder = 20 + idx;
-          dronesGroup.add(sprite);
+          const craft = new DroneModel3D(drone.id, drone.color);
+          dronesGroup.add(craft);
+          lightMeshes(craft);
 
           const haloRing = new THREE.Mesh(
             new THREE.RingGeometry(0.75, 0.96, 32),
@@ -1131,6 +1403,9 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
               depthWrite: false,
             }),
           );
+          const sweep = new THREE.Mesh(new THREE.ConeGeometry(1.41, 3.2, 12, 1, true, 0, 0.48),
+            new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide }));
+          scanCone.add(sweep);
           scanCone.visible = false;
           dronesGroup.add(scanCone);
 
@@ -1144,20 +1419,18 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
 
           droneVisuals.set(drone.id, {
             id: drone.id,
-            sprite,
+            craft,
             haloRing,
             shadowDisc,
             scanCone,
             holdRing,
-            lastFacingX: 1,
-            baseMat,
           });
 
           // Crisp HTML badge overlay
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className =
-            'pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded bg-[#141517] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white shadow-[0_3px_10px_rgba(20,21,23,0.22)] transition-transform hover:scale-105 cursor-pointer whitespace-nowrap';
+            'flight-pin pointer-events-auto absolute left-0 top-0 inline-flex items-center gap-1 rounded bg-[#141517] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white shadow-[0_3px_10px_rgba(20,21,23,0.22)] transition-transform hover:scale-105 cursor-pointer whitespace-nowrap';
           btn.style.borderBottom = `2px solid ${drone.color}`;
           btn.innerHTML = `<span>${drone.id}</span><span class="rounded bg-white/15 px-1 text-[8px] font-medium">${sensorCodes(drone.sensors)}</span>`;
           btn.onclick = (e) => {
@@ -1169,25 +1442,8 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         }
       };
 
-      const cancelDroneLoad = loadDroneCutoutTexture((tex) => {
-        droneCutoutTex = tex;
-        for (const visual of droneVisuals.values()) {
-          visual.baseMat.map = tex;
-          visual.baseMat.needsUpdate = true;
-        }
-      });
-
       const rebuildZones = (zones: NoFlyZone[]) => {
-        while (zonesGroup.children.length) {
-          const obj = zonesGroup.children.pop()!;
-          obj.traverse((child) => {
-            if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
-              child.geometry.dispose();
-              if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-              else child.material.dispose();
-            }
-          });
-        }
+        disposeContents(zonesGroup, shadows);
         for (const z of zones) {
           if (!z.active) continue;
           const w = z.xMax - z.xMin + 1;
@@ -1200,10 +1456,15 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           floorTex.needsUpdate = true;
           floorTex.repeat.set(Math.max(1, w / 3), Math.max(1, d / 3));
           const foot = new THREE.Mesh(
-            new THREE.PlaneGeometry(w, d),
+            new THREE.PlaneGeometry(w, d, w * 3, d * 3),
             new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, depthWrite: false }),
           );
           foot.rotation.x = -Math.PI / 2;
+          // Conform closure hatching to the stepped relief.
+          const floorPos = foot.geometry.attributes.position;
+          for (let i = 0; i < floorPos.count; i++) {
+            floorPos.setZ(i, groundHeight(cx + floorPos.getX(i), cz - floorPos.getY(i)));
+          }
           foot.position.set(cx, 0.055, cz);
           zonesGroup.add(foot);
 
@@ -1229,19 +1490,11 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           );
           vol.add(edges);
         }
+        lightMeshes(zonesGroup);
       };
 
       const rebuildTasks = (tasks: MissionTask[]) => {
-        while (tasksGroup.children.length) {
-          const obj = tasksGroup.children.pop()!;
-          obj.traverse((child) => {
-            if (child instanceof THREE.Mesh) {
-              child.geometry.dispose();
-              if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-              else child.material.dispose();
-            }
-          });
-        }
+        disposeContents(tasksGroup, shadows);
         const activeIds = new Set(tasks.map((t) => t.id));
         for (const [id, el] of taskLabelEls.entries()) {
           if (!activeIds.has(id)) {
@@ -1252,13 +1505,14 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         for (const task of tasks) {
           const mini = createSiteMiniature(task);
           mini.position.copy(gridToWorld(task.coord.x, task.coord.y, 0));
+          mini.position.y = groundHeight(mini.position.x, mini.position.z);
           tasksGroup.add(mini);
 
           if (!taskLabelEls.has(task.id)) {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className =
-              'pointer-events-auto absolute -translate-x-1/2 -translate-y-full flex flex-col items-center gap-0.5 cursor-pointer group focus:outline-none';
+              'site-pin pointer-events-auto absolute left-0 top-0 flex flex-col items-center gap-0.5 cursor-pointer group focus:outline-none';
             btn.onclick = (e) => {
               e.stopPropagation();
               const cur = missionStore.getState();
@@ -1274,17 +1528,11 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             taskLabelEls.set(task.id, btn);
           }
         }
+        lightMeshes(tasksGroup);
       };
 
       const rebuildRoutes = (state: MissionStoreState) => {
-        while (routesGroup.children.length) {
-          const obj = routesGroup.children.pop()!;
-          if (obj instanceof THREE.Mesh) {
-            obj.geometry.dispose();
-            if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-            else obj.material.dispose();
-          }
-        }
+        disposeContents(routesGroup, shadows);
         animatedTubes = [];
 
         const activePlan = getActivePlan(state);
@@ -1300,16 +1548,8 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             if (!drone || !pPlan || pPlan.waypoints.length < 2) continue;
             const curve = buildElevatedCurve(pPlan.waypoints, DRONE_BASE_ALT[droneId] - 0.55);
             if (!curve) continue;
-            const geo = new THREE.TubeGeometry(curve, Math.max(24, pPlan.waypoints.length * 4), 0.065, 6, false);
-            const mesh = new THREE.Mesh(
-              geo,
-              new THREE.MeshBasicMaterial({
-                color: drone.color,
-                transparent: true,
-                opacity: 0.22,
-                depthWrite: false,
-              }),
-            );
+            const mesh = corridor(curve, drone.color, true);
+            mesh.material.opacity = 0.35;
             routesGroup.add(mesh);
           }
         }
@@ -1321,38 +1561,12 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const { transit, returnLeg } = splitPlanGridCoords(plan);
           const alt = DRONE_BASE_ALT[drone.id];
 
-          const outCurve = buildElevatedCurve(transit, alt);
-          if (outCurve) {
-            const segs = Math.max(32, transit.length * 6);
-            const geo = new THREE.TubeGeometry(outCurve, segs, 0.115, 8, false);
-            const totalIndices = geo.index ? geo.index.count : geo.attributes.position.count;
-            const mat = new THREE.MeshStandardMaterial({
-              color: drone.color,
-              roughness: 0.35,
-              metalness: 0.1,
-              emissive: drone.color,
-              emissiveIntensity: 0.12,
-            });
-            const mesh = new THREE.Mesh(geo, mat);
-            mesh.castShadow = true;
+          for (const isReturn of [false, true]) {
+            const path = buildElevatedCurve(isReturn ? returnLeg : transit, isReturn ? alt - 0.72 : alt);
+            if (!path || path.getLength() < 0.01) continue;
+            const mesh = corridor(path, drone.color, isReturn);
             routesGroup.add(mesh);
-            animatedTubes.push({ droneId: drone.id, mesh, totalIndices, isReturn: false });
-          }
-
-          const retCurve = buildElevatedCurve(returnLeg, alt - 0.72);
-          if (retCurve) {
-            const segs = Math.max(24, returnLeg.length * 4);
-            const geo = new THREE.TubeGeometry(retCurve, segs, 0.055, 6, false);
-            const totalIndices = geo.index ? geo.index.count : geo.attributes.position.count;
-            const mat = new THREE.MeshBasicMaterial({
-              color: drone.color,
-              transparent: true,
-              opacity: 0.42,
-              depthWrite: false,
-            });
-            const mesh = new THREE.Mesh(geo, mat);
-            routesGroup.add(mesh);
-            animatedTubes.push({ droneId: drone.id, mesh, totalIndices, isReturn: true });
+            animatedTubes.push({ droneId: drone.id, mesh, totalIndices: mesh.geometry.index!.count, isReturn });
           }
 
           // Dirty tension crimson warning segments crossing newly blocked zones
@@ -1420,6 +1634,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         if (state.activeTool === 'add_task' && cell) {
           reticleMesh.visible = true;
           reticleMesh.position.copy(gridToWorld(cell.x, cell.y, 0.09));
+          reticleMesh.position.y += groundHeight(reticleMesh.position.x, reticleMesh.position.z);
           zonePreviewBox.visible = false;
           setCursor('crosshair');
         } else if (state.activeTool === 'block_zone' && cell) {
@@ -1508,6 +1723,18 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           return;
         }
 
+        // Match clicks on projected aircraft and conflict markers with their labels.
+        if (conflictDiamond.visible && raycaster.intersectObject(conflictDiamond).length) {
+          missionStore.selectEntity({ kind: 'conflict', id: conflictDiamond.userData.id });
+          return;
+        }
+        for (const visual of droneVisuals.values()) {
+          if (raycaster.intersectObject(visual.craft, true).length) {
+            missionStore.selectEntity({ kind: 'drone', id: visual.id });
+            return;
+          }
+        }
+
         // Check zone click
         for (let i = state.noFlyZones.length - 1; i >= 0; i--) {
           const z = state.noFlyZones[i];
@@ -1533,8 +1760,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         const nextAspect = w / h;
         camera.aspect = nextAspect;
         camera.updateProjectionMatrix();
+        shadows.updateFrustums();
         renderer.setSize(w, h, false);
-        if (lastAspect === 0 || Math.abs(nextAspect - lastAspect) > 0.25) {
+        if (lastAspect === 0 || Math.abs(nextAspect - lastAspect) > 0.1 || (nextAspect < 0.86) !== (lastAspect < 0.86)) {
+          cameraAnimRef.current = null;
           lastAspect = nextAspect;
           const pose = getPose(cameraModeRef.current, w, h);
           camera.position.copy(pose.pos);
@@ -1585,9 +1814,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         }
 
         // Rebuild dynamic layers only when their signature changes
-        if (state.scenarioId !== lastScenarioId) {
-          lastScenarioId = state.scenarioId;
-          rebuildScenarioTerrain(state.scenario);
+        const terrainKey = state.scenarioId + JSON.stringify(state.tasks.map(task => task.coord));
+        if (terrainKey !== lastTerrainKey) {
+          lastTerrainKey = terrainKey;
+          rebuildScenarioTerrain(state.scenario, state.tasks);
           ensureDroneVisuals(state.drones);
         }
         if (state.planRevision !== lastPlanRevision) {
@@ -1605,7 +1835,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           rebuildTasks(state.tasks);
         }
         const activePlan = getActivePlan(state);
-        const routesKey = `${state.planRevision}:${state.activeMode}:${state.showBeforeAfter}:${state.isDirty}:${zonesKey}`;
+        const routesKey = `${state.scenarioId}:${state.planRevision}:${state.activeMode}:${state.showBeforeAfter}:${state.isDirty}:${zonesKey}`;
         if (routesKey !== lastRoutesKey) {
           lastRoutesKey = routesKey;
           rebuildRoutes(state);
@@ -1615,12 +1845,20 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         if (cameraAnimRef.current) {
           const anim = cameraAnimRef.current;
           const raw = clamp((nowMs - anim.startMs) / 600, 0, 1);
-          const ease = 1 - Math.pow(1 - raw, 3);
+          const ease = raw === 1 ? 1 : 1 - (1 + 8 * raw) * Math.exp(-8 * raw);
           camera.position.lerpVectors(anim.fromPos, anim.toPos, ease);
           controls.target.lerpVectors(anim.fromTarget, anim.toTarget, ease);
           if (raw >= 1) cameraAnimRef.current = null;
         }
         controls.update();
+
+        camera.updateMatrixWorld();
+        const range = Math.ceil((camera.position.distanceTo(controls.target) + 26) / 5) * 5;
+        if (range !== shadows.maxFar) {
+          shadows.maxFar = range;
+          shadows.updateFrustums();
+        }
+        shadows.update();
 
         // Ambient water flow shimmer
         if (!reducedMotion) {
@@ -1643,33 +1881,50 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             }
           }
           const drawP = tube.isReturn ? clamp((prog - 0.25) / 0.75, 0, 1) : prog;
-          tube.mesh.geometry.setDrawRange(0, Math.floor(tube.totalIndices * drawP));
+          tube.mesh.geometry.setDrawRange(0, Math.floor(tube.totalIndices * drawP / 3) * 3);
+          if (!tube.isReturn) {
+            const glow = tube.mesh.children[0] as THREE.Mesh;
+            glow.geometry.setDrawRange(0, Math.floor(glow.geometry.index!.count * drawP / 3) * 3);
+            if (!reducedMotion) tube.mesh.material.map!.offset.x -= dt * 0.46;
+          }
         }
 
-        // Update 3D drones (uploaded KESTREL sprite cutout + halo + shadow + scan cone + hold orbit)
+        // Keep positions tied to simulation time, including manual scrubbing.
         const t = state.playback.currentTimeSec;
         const tasksById = new Map(state.tasks.map((task) => [task.id, task]));
         const rect = container.getBoundingClientRect();
+
+        const occupied: { x: number; y: number; w: number; h: number }[] = [];
+        const placePin = (el: HTMLElement, x: number, y: number, above: boolean) => {
+          const w = el.offsetWidth, h = el.offsetHeight;
+          const cx = clamp(x, w / 2 + 4, rect.width - w / 2 - 4);
+          let cy = above ? y - h / 2 : y;
+          // Slide along the leader line to keep neighboring pins independently clickable.
+          for (let step = 0; step < 6; step++) {
+            const hit = occupied.find(p => Math.abs(p.x - cx) < (p.w + w) / 2 + 2
+              && Math.abs(p.y - cy) < (p.h + h) / 2 + 1);
+            if (!hit) break;
+            cy = hit.y + (above ? -1 : 1) * ((hit.h + h) / 2 + 2);
+          }
+          occupied.push({ x: cx, y: cy, w, h });
+          el.style.transform = `translate3d(${Math.round(cx - w / 2)}px, ${Math.round(cy - h / 2)}px, 0)`;
+        };
 
         for (const [idx, drone] of state.drones.entries()) {
           const visual = droneVisuals.get(drone.id);
           if (!visual) continue;
           const plan = activePlan.dronePlans[drone.id];
           const pos = getDronePositionAtTime(plan, drone.depot, t);
-          const tel = getLiveDroneTelemetry3D(plan, drone, t);
+          const tel = getLiveDroneTelemetry3D(plan, t);
           const bob = reducedMotion ? 0 : Math.sin(nowMs * 0.003 + idx * 1.4) * 0.09;
-          const droneY = DRONE_BASE_ALT[drone.id] + bob;
+          const droneY = DRONE_BASE_ALT[drone.id] + bob - tel.descent;
           const worldPos = gridToWorld(pos.x, pos.y, droneY);
 
-          visual.sprite.position.copy(worldPos);
-          if (Math.abs(tel.vx) > 0.02) visual.lastFacingX = tel.vx > 0 ? 1 : -1;
-          const spriteW = 2.15 * DRONE_ASPECT;
-          const spriteH = 2.15;
-          visual.sprite.scale.set(spriteW * visual.lastFacingX, spriteH, 1);
-          visual.baseMat.rotation = clamp(-tel.vx * 0.032, -0.2, 0.2);
-
+          visual.craft.position.copy(worldPos);
+          visual.craft.fly(tel.vx, tel.vz, nowMs / 1000 + idx * 0.33, dt, reducedMotion);
+          visual.craft.scale.setScalar(rect.width < 520 ? 0.93 : 0.86);
           visual.haloRing.position.set(worldPos.x, droneY - 0.72, worldPos.z);
-          visual.shadowDisc.position.set(worldPos.x, 0.06, worldPos.z);
+          visual.shadowDisc.position.set(worldPos.x, groundHeight(worldPos.x, worldPos.z) + 0.04, worldPos.z);
           visual.shadowDisc.scale.setScalar(1 + bob * 0.35);
 
           // Sensor scan cone when hovering over a task
@@ -1680,7 +1935,11 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             cmat.color.set(c);
             cmat.opacity = reducedMotion ? 0.22 : 0.16 + Math.sin(nowMs * 0.009) * 0.08;
             visual.scanCone.visible = true;
-            visual.scanCone.position.set(worldPos.x, droneY / 2 - 0.15, worldPos.z);
+            const height = droneY - 0.24;
+            visual.scanCone.position.set(worldPos.x, height / 2, worldPos.z);
+            visual.scanCone.scale.y = height / 3.2;
+            const sweep = visual.scanCone.children[0] as THREE.Mesh<THREE.ConeGeometry, THREE.MeshBasicMaterial>;
+            sweep.material.color.set(c);
             visual.scanCone.rotation.y = reducedMotion ? 0 : nowMs * 0.0025;
           } else {
             visual.scanCone.visible = false;
@@ -1699,14 +1958,14 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           // Update projected HTML drone badge (offset cleanly below halo; compact ID-only chip on phones)
           const labelEl = droneLabelEls.get(drone.id);
           if (labelEl) {
-            const proj = projectWorldToContainer(new THREE.Vector3(worldPos.x, droneY - (isCompactView ? 0.55 : 0.85), worldPos.z));
+            const proj = projectWorldToContainer(worldPos);
             if (proj && proj.x > -40 && proj.x < rect.width + 40 && proj.y > -20 && proj.y < rect.height + 20) {
-              const cx = isCompactView ? clamp(proj.x, 22, rect.width - 22) : proj.x;
               labelEl.style.display = 'inline-flex';
-              labelEl.style.transform = `translate3d(${Math.round(cx)}px, ${Math.round(proj.y)}px, 0) translate(-50%, -50%)`;
               const sensorSpan = labelEl.querySelectorAll('span')[1];
               if (sensorSpan) (sensorSpan as HTMLElement).style.display = isCompactView ? 'none' : 'inline';
               labelEl.style.fontSize = isCompactView ? '8px' : '9.5px';
+              placePin(labelEl, proj.x, proj.y + (isCompactView ? 21 : 37), false);
+              occupied.push({ x: proj.x, y: proj.y, w: isCompactView ? 26 : 62, h: isCompactView ? 18 : 38 });
             } else {
               labelEl.style.display = 'none';
             }
@@ -1729,10 +1988,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             continue;
           }
           const isCompactTask = rect.width < 520;
-          const clampedX = isCompactTask ? clamp(proj.x, 48, rect.width - 48) : proj.x;
           el.style.display = 'flex';
-          el.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(proj.y)}px, 0) translate(-50%, -100%)`;
-
           const row = diffByTask.get(task.id);
           const isDone = completedIds.has(task.id);
           const isMissed = unassignedSet.has(task.id);
@@ -1751,7 +2007,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const dotBg = isP1 ? '#F9662C' : '#FFFFFF';
           const dotBorder = isSel ? '#141517' : isP1 ? '#FFFFFF' : task.priority === 'P2' ? '#141517' : '#6B6860';
           const dotFg = isP1 ? '#FFFFFF' : '#141517';
-          const nextKey = `${isCompactTask}|${isSel}|${isDone}|${isMissed}|${task.priority}|${addedBadge}|${deltaText}|${arrival ?? ''}`;
+          const nextKey = `${task.name}|${isCompactTask}|${isSel}|${isDone}|${isMissed}|${task.priority}|${addedBadge}|${deltaText}|${arrival ?? ''}`;
           if (el.dataset.k !== nextKey) {
             el.dataset.k = nextKey;
             el.innerHTML =
@@ -1760,13 +2016,15 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
                 : deltaText
                   ? `<span class="rounded bg-[#141517] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white shadow">${deltaText}</span>`
                   : '') +
-              `<span class="inline-flex items-center gap-1 rounded-full border border-[#DCD8CC] bg-[#F6F5F0]/94 ${isCompactTask ? 'px-1 py-0.5 text-[8.5px]' : 'px-1.5 py-0.5 text-[10px]'} font-semibold text-[#141517] shadow-sm backdrop-blur-sm whitespace-nowrap">` +
+              `<span class="site-glass inline-flex items-center gap-1 rounded-full border border-[#DCD8CC] bg-[#F6F5F0]/94 ${isCompactTask ? 'px-1 py-0.5 text-[8.5px]' : 'px-1.5 py-0.5 text-[10px]'} font-semibold text-[#141517] shadow-sm backdrop-blur-sm whitespace-nowrap">` +
               `<span class="inline-flex ${isCompactTask ? 'size-3.5 text-[7.5px]' : 'size-4 text-[8.5px]'} items-center justify-center rounded-full font-mono font-bold" style="background:${dotBg};border:1.5px solid ${dotBorder};color:${dotFg}">${task.priority}</span>` +
-              `<span>${task.name}</span>` +
+              `<span class="site-name"></span>` +
               (isDone ? `<span class="size-2 rounded-full bg-[#00776B]" title="Completed"></span>` : '') +
               (isMissed ? `<span class="size-2 rounded-full bg-[#D92D20]" title="Unassigned"></span>` : '') +
               `</span>`;
+            el.querySelector('.site-name')!.textContent = task.name;
           }
+          placePin(el, proj.x, proj.y, true);
         }
 
         // Deconfliction 3D mid-air separation laser & caliper pill
@@ -1786,12 +2044,13 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const isClear = distM >= MIN_SEPARATION_M - 0.05;
           const color = isClear ? PALETTE.drones.K02 : PALETTE.closure;
 
-          const vA = gridToWorld(pA.x, pA.y, DRONE_BASE_ALT[dA.id]);
-          const vB = gridToWorld(pB.x, pB.y, DRONE_BASE_ALT[dB.id]);
+          const vA = droneVisuals.get(dA.id)!.craft.position;
+          const vB = droneVisuals.get(dB.id)!.craft.position;
           const mid = vA.clone().add(vB).multiplyScalar(0.5);
           const len = Math.max(0.05, vA.distanceTo(vB));
 
           laserMat.color.set(color);
+          laserGlow.material.color.set(color);
           laserMesh.visible = true;
           laserMesh.position.copy(mid);
           laserMesh.scale.set(1, len, 1);
@@ -1802,14 +2061,15 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           laserEndB.position.copy(vB);
 
           conflictDiamond.visible = true;
+          conflictDiamond.userData.id = activeConflict.id;
           conflictDiamond.position.copy(gridToWorld(activeConflict.coord.x, activeConflict.coord.y, 1.8));
-          conflictDiamond.rotation.y = nowMs * 0.002;
+          conflictDiamond.rotation.y = reducedMotion ? 0 : nowMs * 0.002;
 
-          const mp = projectWorldToContainer(mid.clone().add(new THREE.Vector3(-1.8, 1.35, 0)));
+          const mp = projectWorldToContainer(mid);
           if (mp) {
             caliperPillEl.style.display = 'block';
-            caliperPillEl.style.left = `${Math.round(mp.x)}px`;
-            caliperPillEl.style.top = `${Math.round(mp.y)}px`;
+            caliperPillEl.style.left = `${Math.round(clamp(mp.x - 50, 60, rect.width - 60))}px`;
+            caliperPillEl.style.top = `${Math.round(mp.y - 54)}px`;
             caliperPillEl.style.background = isClear ? PALETTE.ink : PALETTE.closure;
             caliperPillEl.textContent = `${distM.toFixed(1)} m ${isClear ? 'CLEAR' : 'BREACH'}`;
           } else {
@@ -1861,7 +2121,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
 
       return () => {
         cancelAnimationFrame(rafId);
-        cancelDroneLoad();
+        shadows.dispose();
+        shadows.remove();
+        for (const sun of shadows.lights) sun.shadow.dispose();
+        disposeContents(scene, shadows, [waterTex, shadowDiscTex]);
         ro.disconnect();
         controls.dispose();
         window.removeEventListener('keydown', handleKeyDown);
@@ -1869,8 +2132,6 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         renderer.domElement.removeEventListener('pointermove', onPointerMove);
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
         renderer.domElement.removeEventListener('pointerup', onPointerUp);
-        if (terrainTopTex) terrainTopTex.dispose();
-        if (droneCutoutTex) droneCutoutTex.dispose();
         waterTex.dispose();
         hatchTex.dispose();
         shadowDiscTex.dispose();
@@ -1887,12 +2148,12 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
     return (
       <div
         ref={containerRef}
-        className={`relative h-full w-full overflow-hidden bg-[#F6F5F0] select-none ${className ?? ''}`}
+        className={`relief-table relative h-full w-full overflow-hidden bg-[#F6F5F0] select-none ${className ?? ''}`}
         style={{ cursor }}
       >
         <div
           ref={overlayRef}
-          className="pointer-events-none fixed inset-0 z-[5] overflow-hidden"
+          className="pointer-events-none absolute inset-0 z-[5] overflow-hidden"
           aria-hidden={false}
         />
       </div>

@@ -8,6 +8,9 @@ import {
 } from '../../state/missionStore';
 import { cn } from '../../lib/utils';
 
+const mark = 'M2 10.5L22 3L14.5 21L11.5 13L2 10.5Z';
+const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${mark}" fill="#F9662C"/></svg>`;
+
 const PRESET_SHORT_LABELS: Record<(typeof SCENARIOS)[number]['id'], string> = {
   highwater: '01 Highwater',
   dambreach: '02 Dam breach',
@@ -37,6 +40,7 @@ export function TopStrip() {
 
   return (
     <>
+    <link rel="icon" href={`data:image/svg+xml,${encodeURIComponent(icon)}`} />
     <header
       className={cn(
         'fixed inset-x-0 top-0 z-20 border-b border-[#DCD8CC] bg-[#F6F5F0]/92 backdrop-blur-md',
@@ -55,7 +59,7 @@ export function TopStrip() {
                 fill="none"
               >
                 <path
-                  d="M2 10.5L22 3L14.5 21L11.5 13L2 10.5Z"
+                  d={mark}
                   fill="#F9662C"
                 />
                 <path
