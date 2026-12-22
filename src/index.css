@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+:root {
+  --vellum: #F6F5F0;
+  --ink: #141517;
+  --contour: #DCD8CC;
+  --water: #97CCDB;
+  --action: #F9662C;
+  --closure: #D92D20;
+  --k01: #1D5BFF;
+  --k02: #00776B;
+  --k03: #A45F00;
+  --k04: #6D3CE8;
+
+  --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@theme inline {
+  --color-vellum: var(--vellum);
+  --color-ink: var(--ink);
+  --color-contour: var(--contour);
+  --color-water: var(--water);
+  --color-action: var(--action);
+  --color-closure: var(--closure);
+  --color-k01: var(--k01);
+  --color-k02: var(--k02);
+  --color-k03: var(--k03);
+  --color-k04: var(--k04);
+
+  --font-display: var(--font-display);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--vellum);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
