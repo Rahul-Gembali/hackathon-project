@@ -11,7 +11,7 @@ import {
   missionStore,
   useMissionStore,
 } from '../../state/missionStore';
-import type { TaskPriority, UnassignedTask } from '../../types/kestrel';
+import type { DroneId, TaskPriority, UnassignedTask } from '../../types/kestrel';
 import { cn } from '../../lib/utils';
 import { GlassSurface } from './GlassSurface';
 
@@ -20,6 +20,13 @@ const UNASSIGNED_LABELS: Record<UnassignedTask['reason'], string> = {
   blocked_by_closure: 'Blocked by closure',
   insufficient_battery_reserve: 'Insufficient 15% return reserve',
   unresolvable_conflict: 'Unresolvable conflict',
+};
+
+const DRONE_ROLES: Record<DroneId, string> = {
+  K01: 'Medical response · First-aid cargo',
+  K02: 'Rapid survey · Lightweight airframe',
+  K03: 'Terrain mapping · LiDAR scanner',
+  K04: 'Long-range relay · Twin antennas',
 };
 
 const PRIORITIES: TaskPriority[] = ['P1', 'P2', 'P3'];
@@ -259,6 +266,7 @@ export function MapInspector({ anchor }: MapInspectorProps) {
                 {drone.label}
               </span>
             </div>
+            <div className="mt-1 text-[10.5px] font-medium text-[#141517]/70">{DRONE_ROLES[drone.id]}</div>
             <div className="mt-1 flex flex-wrap items-center gap-1">
               {drone.sensors.map((s) => (
                 <span

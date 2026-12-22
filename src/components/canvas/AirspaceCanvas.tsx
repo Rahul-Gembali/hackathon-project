@@ -21,10 +21,11 @@ export interface AirspaceCanvasHandle {
 export interface AirspaceCanvasProps {
   className?: string;
   onAnchorPositionChange?: (pos: { x: number; y: number } | null) => void;
+  onFirstPersonChange?: (active: boolean) => void;
 }
 
 export const AirspaceCanvas = forwardRef<AirspaceCanvasHandle, AirspaceCanvasProps>(
-  function AirspaceCanvas({ className, onAnchorPositionChange }, ref) {
+  function AirspaceCanvas({ className, onAnchorPositionChange, onFirstPersonChange }, ref) {
     const sceneRef = useRef<AirspaceScene3DHandle | null>(null);
     const [cameraMode, setCameraMode] = useState<'3d' | 'top'>('3d');
 
@@ -45,6 +46,7 @@ export const AirspaceCanvas = forwardRef<AirspaceCanvasHandle, AirspaceCanvasPro
           cameraMode={cameraMode}
           layers={layers}
           onAnchorPositionChange={onAnchorPositionChange}
+          onFirstPersonChange={onFirstPersonChange}
         />
 
         <div

@@ -684,15 +684,28 @@ function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: T
   return { elevation, basin };
 }
 
+const DRONE_DESIGNS = {
+  K01: { width: 0.85, height: 0.48, length: 1.31, armX: 1.02, armZ: 0.84, rotor: 1, shell: '#FAF6E9', accent: '#D75939' },
+  K02: { width: 0.60, height: 0.30, length: 1.47, armX: 0.85, armZ: 0.77, rotor: 0.83, shell: '#242F45', accent: '#74DAEC' },
+  K03: { width: 0.88, height: 0.47, length: 1.24, armX: 1.04, armZ: 0.88, rotor: 1.02, shell: '#E1E4D9', accent: '#D69446' },
+  K04: { width: 0.73, height: 0.39, length: 1.43, armX: 0.97, armZ: 0.88, rotor: 0.95, shell: '#D9CEEE', accent: '#AC7FE1' },
+} satisfies Record<DroneId, {
+  width: number; height: number; length: number; armX: number; armZ: number;
+  rotor: number; shell: string; accent: string;
+}>;
+
 // Local forward is -Z. Navigation lights stay on the craft's port and starboard sides.
 class DroneModel3D extends THREE.Group {
   private rotors: { rotor: THREE.Group; disc: THREE.Mesh }[] = [];
   private lights: THREE.Mesh[] = [];
   private heading = 0;
+  private noseDepth: number;
 
   constructor(id: DroneId, livery: string) {
     super();
     const parts = new ModelParts();
+    const design = DRONE_DESIGNS[id];
+    this.noseDepth = design.length / 2 + 0.18;
     const carbon = makeTexture(32, 32, ctx => {
       ctx.fillStyle = '#202C37';
       ctx.fillRect(0, 0, 32, 32);
@@ -701,26 +714,28 @@ class DroneModel3D extends THREE.Group {
       ctx.fillRect(16, 16, 16, 16);
     });
     carbon.repeat.set(7, 13);
-    const body = new THREE.Mesh(new RoundedBoxGeometry(0.79, 0.47, 1.33, 3, 0.18),
+    const body = new THREE.Mesh(new RoundedBoxGeometry(design.width, design.height, design.length, 4, design.height * 0.46),
       new THREE.MeshStandardMaterial({ map: carbon, roughness: 0.36, metalness: 0.25 }));
     body.castShadow = true;
     this.add(body);
-    const accent = id === 'K01' || id === 'K03' ? '#FF502B' : '#124DCE';
+    const { accent } = design;
+    const shoulder = design.width / 2;
+    const shellBase = design.height / 2;
     const graphite = '#1E2931', white = '#FFF9E9';
-    const shell = new THREE.Mesh(new RoundedBoxGeometry(0.71, 0.24, 1.17, 4, 0.115),
-      new THREE.MeshStandardMaterial({ color: white, roughness: 0.32, metalness: 0.06 }));
-    shell.position.set(0, 0.205, 0.044);
+    const shell = new THREE.Mesh(new RoundedBoxGeometry(design.width * 0.88, design.height * 0.49, design.length * 0.86, 4, design.height * 0.23),
+      new THREE.MeshStandardMaterial({ color: design.shell, roughness: 0.32, metalness: 0.06 }));
+    shell.position.set(0, shellBase * 0.88, 0.044);
     shell.castShadow = true;
     this.add(shell);
     for (const side of [-1, 1]) for (let i = 0; i < 5; i++) {
-      parts.add('box', '#63777F', side * 0.357, 0.119, 0.19 + i * 0.067, 0.12, 0.036, 0.025, 0, side * 0.16);
+      parts.add('box', '#63777F', side * (shoulder - 0.035), shellBase * 0.54, 0.19 + i * 0.067, 0.12, 0.036, 0.025, 0, side * 0.16);
     }
     for (const side of [-1, 1]) {
-      parts.add('box', '#637073', side * 0.282, 0.323, 0.17, 0.028, 0.022, 0.54);
-      parts.add('box', '#E5B64C', side * 0.31, 0.034, 0.638, 0.099, 0.093, 0.055);
+      parts.add('box', '#637073', side * shoulder * 0.71, shellBase * 1.35, 0.17, 0.028, 0.022, 0.54);
+      parts.add('box', '#E5B64C', side * shoulder * 0.70, 0.034, design.length * 0.47, 0.099, 0.093, 0.055);
     }
-    parts.add('box', livery, 0, 0.332, 0.12, 0.43, 0.04, 0.63);
-    parts.add('box', accent, 0, 0.23, -0.48, 0.62, 0.1, 0.19);
+    parts.add('box', livery, 0, shellBase * 1.41, 0.12, design.width * 0.54, 0.04, 0.63);
+    parts.add('box', accent, 0, shellBase, -design.length * 0.36, design.width * 0.77, 0.064, 0.19);
     const bladeShape = new THREE.Shape();
     bladeShape.moveTo(0.06, -0.045);
     bladeShape.quadraticCurveTo(0.26, -0.096, 0.49, -0.054);
@@ -737,15 +752,19 @@ class DroneModel3D extends THREE.Group {
     const blur = new THREE.MeshBasicMaterial({ color: '#304A53', transparent: true, opacity: 0.15,
       depthWrite: false, side: THREE.DoubleSide });
     for (const side of [-1, 1]) {
-      parts.add('box', graphite, side * 0.35, -0.33, 0.04, 0.066, 0.35, 0.078, 0, 0, side * 0.28);
-      parts.add('box', graphite, side * 0.4, -0.49, 0.04, 0.08, 0.065, 0.82);
-      parts.add('box', '#59666A', side * 0.353, -0.42, 0.12, 0.07, 0.08, 0.58);
+      const skidY = id === 'K02' ? -0.31 : -0.49;
+      const skidX = shoulder + 0.033;
+      parts.add('box', graphite, side * (skidX - 0.046), (skidY - shellBase) / 2, 0.04,
+        0.060, Math.abs(skidY + shellBase) + 0.14, 0.079, 0, 0, side * 0.25);
+      parts.add('box', graphite, side * skidX, skidY, 0.04, 0.074, 0.058, 0.81);
+      parts.add('box', '#77858A', side * skidX, skidY + 0.036, 0.11, 0.056, 0.033, 0.56);
       for (const end of [-1, 1]) {
-        const x = side * 0.97, z = end * 0.83;
-        const yaw = -side * end * 0.71;
-        parts.add('box', graphite, x * 0.56, 0.04, z * 0.56, 1.15, 0.13, 0.17, 0, yaw);
-        parts.add('box', '#586673', x * 0.55, -0.045, z * 0.55, 1.09, 0.038, 0.09, 0, yaw);
-        parts.add('box', accent, x * 0.69, 0.12, z * 0.69, 0.36, 0.055, 0.195, 0, yaw);
+        const x = side * design.armX, z = end * design.armZ;
+        const yaw = -Math.atan2(z, x);
+        const armLength = Math.hypot(x, z);
+        parts.add('box', graphite, x * 0.56, 0.04, z * 0.56, armLength, 0.13, 0.17, 0, yaw);
+        parts.add('box', '#586673', x * 0.55, -0.045, z * 0.55, armLength * 0.87, 0.038, 0.09, 0, yaw);
+        parts.add('box', accent, x * 0.69, 0.12, z * 0.69, armLength * 0.28, 0.055, 0.195, 0, yaw);
         parts.add('round', graphite, x, 0.078, z, 0.34, 0.26, 0.34);
         parts.add('round', '#A8B3B7', x, 0.195, z, 0.275, 0.095, 0.275);
         parts.add('round', '#AC7849', x, 0.047, z, 0.302, 0.062, 0.302);
@@ -755,7 +774,8 @@ class DroneModel3D extends THREE.Group {
           parts.add('round', '#ECEDE0', x + offset, 0.26, z + offset, 0.024, 0.02, 0.024);
         }
         const rotor = new THREE.Group();
-        rotor.position.set(x, 0.288, z);
+        rotor.position.set(x, 0.29, z);
+        rotor.scale.setScalar(design.rotor);
         for (const angle of [0, Math.PI]) {
           const propeller = new THREE.Mesh(blade, bladeMat);
           propeller.rotation.y = angle;
@@ -767,34 +787,64 @@ class DroneModel3D extends THREE.Group {
         }
         const disc = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.61, 36), blur);
         disc.rotation.x = -Math.PI / 2;
+        disc.raycast = () => {};
         rotor.add(disc);
         this.rotors.push({ rotor, disc });
         this.add(rotor);
       }
     }
-    parts.add('round', '#252F38', 0, -0.038, -0.68, 0.25, 0.14, 0.25, Math.PI / 2);
-    parts.add('round', '#738C96', 0, -0.038, -0.762, 0.178, 0.04, 0.178, Math.PI / 2);
-    parts.add('round', '#295775', 0, -0.038, -0.796, 0.128, 0.035, 0.128, Math.PI / 2);
-    parts.add('ball', '#8ED2E3', -0.022, -0.008, -0.817, 0.042, 0.025, 0.019);
-    plaque(this, id, 0, 0.357, 0.2, 0.29);
-    const serial = this.children.at(-1)!;
-    serial.rotation.x = -Math.PI / 2;
+    const nose = -design.length / 2;
+    parts.add('round', '#252F38', 0, -0.038, nose, 0.25, 0.14, 0.25, Math.PI / 2);
+    parts.add('round', '#738C96', 0, -0.038, nose - 0.073, 0.178, 0.04, 0.178, Math.PI / 2);
+    parts.add('round', '#295775', 0, -0.038, nose - 0.108, 0.128, 0.035, 0.128, Math.PI / 2);
+    parts.add('ball', '#8ED2E3', -0.022, -0.008, nose - 0.128, 0.042, 0.025, 0.019);
+    plaque(this, id, 0, shellBase * 1.41 + 0.022, 0.18, 0.29);
+    this.children.at(-1)!.rotation.x = -Math.PI / 2;
     if (id === 'K01') {
-      parts.add('ball', '#394551', 0, -0.31, -0.46, 0.58, 0.48, 0.52);
-      for (const side of [-1, 1]) parts.add('round', side === 1 ? '#FFA44F' : '#577ABB',
-        side * 0.11, -0.33, -0.68, 0.17, 0.1, 0.17, Math.PI / 2);
+      // A medical supply case and a separate downward thermal camera.
+      const caseMat = new THREE.MeshStandardMaterial({ color: '#EDEADB', roughness: 0.54 });
+      const supplyCase = new THREE.Mesh(new RoundedBoxGeometry(0.58, 0.31, 0.71, 4, 0.065), caseMat);
+      supplyCase.position.set(0, -0.29, 0.16);
+      supplyCase.castShadow = true;
+      this.add(supplyCase);
+      for (const x of [-0.28, 0.28]) {
+        parts.add('box', '#177262', x, -0.278, 0.16, 0.03, 0.265, 0.62);
+        parts.add('box', white, x * 1.06, -0.275, 0.16, 0.014, 0.19, 0.18);
+        parts.add('box', '#126457', x * 1.09, -0.275, 0.16, 0.018, 0.125, 0.04);
+        parts.add('box', '#126457', x * 1.09, -0.275, 0.16, 0.018, 0.04, 0.125);
+      }
+      parts.add('box', '#1E4F4C', 0, -0.29, 0.516, 0.27, 0.15, 0.034);
+      parts.add('box', '#D3A456', 0, -0.29, 0.534, 0.11, 0.04, 0.017);
+      parts.add('ball', '#394551', 0, -0.265, -0.49, 0.41, 0.28, 0.39);
+      for (const side of [-1, 1]) parts.add('round', side === 1 ? '#CB923F' : '#577ABB',
+        side * 0.08, -0.27, -0.68, 0.11, 0.06, 0.11, Math.PI / 2);
+    } else if (id === 'K02') {
+      for (const side of [-1, 1]) {
+        parts.add('box', '#384B60', side * 0.24, -0.027, -0.17, 0.16, 0.11, 0.58, 0, side * -0.15);
+        parts.add('box', '#6DD4E1', side * 0.264, 0.048, -0.20, 0.175, 0.042, 0.51, 0, side * -0.15);
+        parts.add('box', '#748E9D', side * 0.219, -0.01, 0.617, 0.105, 0.09, 0.17);
+      }
+      parts.add('box', '#121D2E', 0, -0.16, 0.12, 0.42, 0.14, 0.54);
     } else if (id === 'K03') {
-      parts.add('round', white, 0, 0.44, 0.03, 0.43, 0.26, 0.43);
-      parts.add('round', '#107A91', 0, 0.46, 0.03, 0.45, 0.095, 0.45);
-    } else if (id === 'K04') {
-      parts.add('round', graphite, 0, 0.58, 0.27, 0.055, 0.6, 0.055);
-      parts.add('ball', white, 0, 0.86, 0.27, 0.33, 0.22, 0.33);
+      const domeY = design.height / 2 + 0.32;
+      parts.add('round', white, 0, domeY, 0.03, 0.43, 0.21, 0.43);
+      parts.add('round', '#107A91', 0, domeY + 0.014, 0.03, 0.458, 0.095, 0.458);
+      parts.add('round', '#334E56', 0, domeY + 0.13, 0.03, 0.32, 0.055, 0.32);
+      for (const x of [-0.30, 0.30]) parts.add('box', '#A49B75', x, -0.194, 0.02, 0.116, 0.18, 0.51);
+    } else {
+      for (const x of [-0.20, 0.20]) {
+        parts.add('round', graphite, x, 0.55, 0.32, 0.045, 0.58, 0.045);
+        parts.add('ball', white, x, 0.82, 0.32, 0.185, 0.12, 0.18);
+        parts.add('box', '#372E4D', x, -0.124, 0.18, 0.26, 0.20, 0.62);
+      }
+      parts.add('box', '#9481B4', 0, -0.279, 0.31, 0.42, 0.11, 0.31);
     }
     parts.mount(this);
     for (const [index, color] of ['#FF1E11', '#00FF89', '#FFFFFF'].entries()) {
       const led = new THREE.Mesh(new THREE.SphereGeometry(0.088, 8, 6),
         new THREE.MeshBasicMaterial({ color, toneMapped: false }));
-      led.position.set(index === 2 ? 0 : (index ? 1.09 : -1.09), 0.13, index === 2 ? 0.63 : -0.85);
+      led.position.set(index === 2 ? 0 : (index ? 1 : -1) * (design.armX + 0.124),
+        0.13, index === 2 ? design.length * 0.48 : -design.armZ);
       this.lights.push(led);
       this.add(led);
     }
@@ -807,9 +857,24 @@ class DroneModel3D extends THREE.Group {
     return this.rotors[index]?.rotor.getWorldPosition(new THREE.Vector3()) ?? null;
   }
 
-  rotorAt(point: THREE.Vector3) {
-    return this.rotors.findIndex(({ rotor }) =>
-      rotor.getWorldPosition(new THREE.Vector3()).distanceTo(point) < 0.39);
+  rotorAt(hit: THREE.Intersection) {
+    for (let part: THREE.Object3D | null = hit.object; part && part !== this; part = part.parent) {
+      const index = this.rotors.findIndex(({ rotor }) => rotor === part);
+      if (index !== -1) return index;
+    }
+    // Motor housings are instanced with the rest of the airframe.
+    const localPoint = this.worldToLocal(hit.point.clone());
+    return this.rotors.findIndex(({ rotor }) => rotor.position.distanceTo(localPoint) < 0.24);
+  }
+
+  mountPilotCamera(camera: THREE.PerspectiveCamera, steadyAltitude: number) {
+    // Match the nose direction while leveling roll and filtering the decorative bob.
+    const yaw = this.rotation.y;
+    const depth = this.noseDepth * this.scale.x;
+    camera.position.set(this.position.x - Math.sin(yaw) * depth, steadyAltitude - 0.035,
+      this.position.z - Math.cos(yaw) * depth);
+    camera.rotation.set(-0.29, yaw, 0, 'YXZ');
+    camera.updateMatrixWorld();
   }
 
   fly(vx: number, vz: number, seconds: number, dt: number, reduced: boolean, inspecting: boolean) {
@@ -826,7 +891,7 @@ class DroneModel3D extends THREE.Group {
       disc.visible = !reduced && !inspecting;
     });
     this.lights.forEach((led, i) => {
-      led.visible = reduced || seconds % 1.45 < (i === 2 ? 0.15 : 0.98);
+      led.visible = reduced || inspecting || i < 2 || seconds % 1.45 < 0.19;
     });
   }
 }
@@ -1506,6 +1571,7 @@ export interface AirspaceScene3DProps {
   className?: string;
   cameraMode: '3d' | 'top';
   onAnchorPositionChange?: (pos: { x: number; y: number } | null) => void;
+  onFirstPersonChange?: (active: boolean) => void;
 }
 
 const ROTOR_NAMES = ['Front left rotor', 'Rear left rotor', 'Front right rotor', 'Rear right rotor'];
@@ -1531,11 +1597,15 @@ interface AnimatedTube {
 }
 
 export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3DProps>(
-  function AirspaceScene3D({ className, cameraMode, layers, onAnchorPositionChange }, ref) {
+  function AirspaceScene3D({ className, cameraMode, layers, onAnchorPositionChange, onFirstPersonChange }, ref) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const overlayRef = useRef<HTMLDivElement | null>(null);
     const [cursor, setCursor] = useState('grab');
     const [inspectionView, setInspectionView] = useState<Inspection | null>(null);
+    const [firstPersonView, setFirstPersonView] = useState(false);
+    const changeDroneViewRef = useRef<(active: boolean) => void>(() => {});
+    const firstPersonCallbackRef = useRef(onFirstPersonChange);
+    firstPersonCallbackRef.current = onFirstPersonChange;
     const inspectionActionRef = useRef<() => void>(() => {});
     const inspectionPartRef = useRef<(part: string) => void>(() => {});
 
@@ -1606,6 +1676,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
 
       // Camera
       const camera = new THREE.PerspectiveCamera(38, 1.6, 0.12, 420);
+      const pilotCamera = new THREE.PerspectiveCamera(62, 1.6, 0.09, 420);
 
       // OrbitControls
       const controls = new OrbitControls(camera, renderer.domElement);
@@ -1647,6 +1718,15 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       controls.update();
 
       let inspection: Inspection | null = null;
+      let firstPerson = false;
+      const changeDroneView = (active: boolean) => {
+        if (firstPerson === active || (active && inspection?.kind !== 'drone')) return;
+        firstPerson = active;
+        controls.enabled = !active;
+        setFirstPersonView(active);
+        firstPersonCallbackRef.current?.(active);
+      };
+      changeDroneViewRef.current = changeDroneView;
       const previousFocus = new THREE.Vector3();
       const focusDelta = new THREE.Vector3();
       const cameraOffset = new THREE.Vector3();
@@ -1670,6 +1750,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
 
       const showOverview = (mode: '3d' | 'top') => {
         const hadInspection = inspection !== null;
+        changeDroneView(false);
         inspection = null;
         setInspectionView(null);
         if (hadInspection) missionStore.selectEntity(null);
@@ -2089,6 +2170,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           ? { kind: 'task', id: item.id }
           : { kind: 'drone', id: item.id });
         if (missionStore.getState().activeTool !== 'inspect') return;
+        changeDroneView(false);
         inspection = item;
         setInspectionView(item);
         frameInspection(item);
@@ -2209,6 +2291,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       };
 
       const onPointerMove = (e: PointerEvent) => {
+        if (firstPerson) return;
         const state = missionStore.getState();
         const cell = getTerrainGridFromEvent(e);
         if (state.activeTool === 'add_task' && cell) {
@@ -2245,6 +2328,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       };
 
       const onPointerDown = (e: PointerEvent) => {
+        if (firstPerson) return;
         pointerDownClient = e.isPrimary ? { x: e.clientX, y: e.clientY } : null;
         const state = missionStore.getState();
         if (state.activeTool === 'block_zone' && e.isPrimary && e.button === 0) {
@@ -2261,7 +2345,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       };
 
       const onPointerUp = (e: PointerEvent) => {
-        if (!e.isPrimary) return;
+        if (firstPerson || !e.isPrimary) return;
         const state = missionStore.getState();
         if (state.activeTool === 'block_zone' && dragStartCell) {
           controls.enabled = true;
@@ -2313,7 +2397,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             const drone = state.drones.find(item => item.id === visual.id);
             if (drone) {
               const rotor = inspection?.kind === 'drone' && inspection.id === drone.id
-                ? visual.craft.rotorAt(hit.point) : -1;
+                ? visual.craft.rotorAt(hit) : -1;
               inspectDrone(drone, rotor >= 0 ? rotor : 'drone');
             }
             return;
@@ -2366,6 +2450,9 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         const nextAspect = w / h;
         camera.aspect = nextAspect;
         camera.updateProjectionMatrix();
+        pilotCamera.aspect = nextAspect;
+        pilotCamera.fov = nextAspect < 0.86 ? 78 : 62;
+        pilotCamera.updateProjectionMatrix();
         shadows.updateFrustums();
         renderer.setSize(w, h, false);
         if (lastAspect === 0 || Math.abs(nextAspect - lastAspect) > 0.1 || (nextAspect < 0.86) !== (lastAspect < 0.86)) {
@@ -2453,13 +2540,43 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           rebuildRoutes(state);
         }
 
-        if (inspection && (state.selectedEntity?.kind !== inspection.kind || state.selectedEntity.id !== inspection.id)) {
+        if (firstPerson && state.activeTool !== 'inspect') {
+          showOverview(cameraModeRef.current);
+        } else if (inspection && (state.selectedEntity?.kind !== inspection.kind || state.selectedEntity.id !== inspection.id)) {
           // Keep a new selection (for example a closure) when leaving a close-up.
+          changeDroneView(false);
           inspection = null;
           setInspectionView(null);
           const pose = getPose(cameraModeRef.current, container.clientWidth, container.clientHeight);
           animateCamera(pose.pos, pose.target);
         }
+        // Keep positions tied to simulation time, including manual scrubbing.
+        const t = state.playback.currentTimeSec;
+        const tasksById = new Map(state.tasks.map((task) => [task.id, task]));
+        const rect = container.getBoundingClientRect();
+
+        const pilotDroneId = firstPerson && inspection?.kind === 'drone' ? inspection.id : null;
+        const flightFrames = state.drones.flatMap((drone, index) => {
+          const visual = droneVisuals.get(drone.id);
+          if (!visual) return [];
+          const plan = activePlan.dronePlans[drone.id];
+          const pos = getDronePositionAtTime(plan, drone.depot, t);
+          const tel = getLiveDroneTelemetry3D(plan, t);
+          const bob = reducedMotion ? 0 : Math.sin(nowMs * 0.003 + index * 1.4) * 0.09;
+          const steadyAltitude = DRONE_BASE_ALT[drone.id] - tel.descent;
+          const droneY = steadyAltitude + bob;
+          const worldPos = gridToWorld(pos.x, pos.y, droneY);
+          const inspectingDrone = inspection?.kind === 'drone' && inspection.id === drone.id;
+          const pilotingDrone = pilotDroneId === drone.id;
+
+          visual.craft.position.copy(worldPos);
+          visual.craft.scale.setScalar(rect.width < 520 ? 0.93 : 0.86);
+          visual.craft.fly(tel.vx, tel.vz, nowMs / 1000 + index * 0.33, dt, reducedMotion, inspectingDrone && !pilotingDrone);
+          visual.craft.visible = !pilotingDrone;
+          if (pilotingDrone) visual.craft.mountPilotCamera(pilotCamera, steadyAltitude);
+          return [{ drone, visual, pos, tel, bob, droneY, worldPos, inspectingDrone, pilotingDrone }];
+        });
+
         if (inspection?.kind === 'drone') {
           const center = focusCenter(inspection);
           if (center) {
@@ -2493,8 +2610,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         controls.update();
 
         camera.updateMatrixWorld();
-        const distance = camera.position.distanceTo(controls.target);
-        const { landscape, atmosphere, labels } = layersRef.current;
+        const renderCamera = firstPerson ? pilotCamera : camera;
+        const distance = firstPerson ? 13 : camera.position.distanceTo(controls.target);
+        const { landscape, atmosphere } = layersRef.current;
+        const labels = layersRef.current.labels && !firstPerson;
         surroundings.visible = landscape;
         if (landscape && !reducedMotion) updateTraffic?.(dt);
         frame.visible = studioFloor.visible = !landscape;
@@ -2512,7 +2631,8 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           sun.intensity = atmosphere ? 1.78 : 1.4;
         }
         const range = Math.ceil((distance + 32) / 5) * 5;
-        if (range !== shadows.maxFar) {
+        if (range !== shadows.maxFar || shadows.camera !== renderCamera) {
+          shadows.camera = renderCamera;
           shadows.maxFar = range;
           shadows.updateFrustums();
         }
@@ -2546,11 +2666,6 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             if (!reducedMotion) tube.mesh.material.map!.offset.x -= dt * 0.46;
           }
         }
-
-        // Keep positions tied to simulation time, including manual scrubbing.
-        const t = state.playback.currentTimeSec;
-        const tasksById = new Map(state.tasks.map((task) => [task.id, task]));
-        const rect = container.getBoundingClientRect();
 
         const batteryTray = state.activeTool === 'battery'
           ? document.getElementById('fleet-charge-panel')?.getBoundingClientRect()
@@ -2590,27 +2705,14 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           el.style.transform = `translate3d(${Math.round(cx - w / 2)}px, ${Math.round(cy - h / 2)}px, 0)`;
         };
 
-        for (const [idx, drone] of state.drones.entries()) {
-          const visual = droneVisuals.get(drone.id);
-          if (!visual) continue;
-          const plan = activePlan.dronePlans[drone.id];
-          const pos = getDronePositionAtTime(plan, drone.depot, t);
-          const tel = getLiveDroneTelemetry3D(plan, t);
-          const bob = reducedMotion ? 0 : Math.sin(nowMs * 0.003 + idx * 1.4) * 0.09;
-          const droneY = DRONE_BASE_ALT[drone.id] + bob - tel.descent;
-          const worldPos = gridToWorld(pos.x, pos.y, droneY);
-
-          visual.craft.position.copy(worldPos);
-          const inspectingDrone = inspection?.kind === 'drone' && inspection.id === drone.id;
-          visual.craft.fly(tel.vx, tel.vz, nowMs / 1000 + idx * 0.33, dt, reducedMotion, inspectingDrone);
-          visual.craft.scale.setScalar(rect.width < 520 ? 0.93 : 0.86);
+        for (const { drone, visual, pos, tel, bob, droneY, worldPos, inspectingDrone, pilotingDrone } of flightFrames) {
           visual.haloRing.visible = !inspectingDrone;
           visual.haloRing.position.set(worldPos.x, droneY - 0.72, worldPos.z);
           visual.shadowDisc.position.set(worldPos.x, groundHeight(worldPos.x, worldPos.z) + 0.04, worldPos.z);
           visual.shadowDisc.scale.setScalar(1 + bob * 0.35);
 
           // Sensor scan cone when hovering over a task
-          if (tel.activeScanTaskId) {
+          if (tel.activeScanTaskId && !pilotingDrone) {
             const stask = tasksById.get(tel.activeScanTaskId);
             const c = stask ? sensorColor(stask.requiredSensor, drone.color) : drone.color;
             const cmat = visual.scanCone.material as THREE.MeshBasicMaterial;
@@ -2628,7 +2730,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           }
 
           // Hold orbit ring
-          if (tel.activeHoldRemainingSec > 0.05) {
+          if (tel.activeHoldRemainingSec > 0.05 && !pilotingDrone) {
             visual.holdRing.visible = true;
             visual.holdRing.position.set(worldPos.x, droneY - 0.65, worldPos.z);
             visual.holdRing.scale.setScalar(1 + (reducedMotion ? 0 : Math.sin(nowMs * 0.008) * 0.08));
@@ -2722,7 +2824,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
               Math.abs(t - c.timeSec) <= 20,
           ) ?? null;
 
-        if (activeConflict) {
+        if (activeConflict && !firstPerson) {
           const dA = state.drones.find((d) => d.id === activeConflict.droneA)!;
           const dB = state.drones.find((d) => d.id === activeConflict.droneB)!;
           const pA = getDronePositionAtTime(activePlan.dronePlans[dA.id], dA.depot, t);
@@ -2805,7 +2907,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           }
         }
 
-        renderer.render(scene, camera);
+        renderer.render(scene, renderCamera);
       };
 
       rafId = requestAnimationFrame(tick);
@@ -2840,7 +2942,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       <div
         ref={containerRef}
         className={`relief-table relative h-full w-full overflow-hidden bg-[#F6F5F0] select-none ${className ?? ''}`}
-        style={{ cursor }}
+        style={{ cursor: firstPersonView ? 'default' : cursor }}
       >
         <div
           ref={overlayRef}
@@ -2851,7 +2953,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           <div
             role="group"
             aria-label="Close-up controls"
-            className="fixed left-2.5 top-[172px] z-10 flex items-center gap-1.5 rounded-full border border-[#DCD8CC] bg-[#F6F5F0]/95 p-1 pr-2.5 text-[11px] font-semibold text-[#141517] shadow-md md:top-[94px]"
+            className="fixed left-2.5 top-[172px] z-10 flex max-w-[calc(100vw-20px)] flex-wrap items-center gap-1.5 rounded-2xl border border-[#DCD8CC] bg-[#F6F5F0]/95 p-1 pr-2.5 text-[11px] font-semibold text-[#141517] shadow-md md:top-[94px]"
           >
             <button
               type="button"
@@ -2861,7 +2963,9 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
               <ArrowLeft aria-hidden="true" className="size-3.5" />
               Back to map
             </button>
-            {(inspectionView.kind === 'drone' || inspectionView.id === 'hw-pump') ? (
+            {firstPersonView ? (
+              <span className="min-h-7 px-1 leading-7">{inspectionView.name} nose camera</span>
+            ) : (inspectionView.kind === 'drone' || inspectionView.id === 'hw-pump') ? (
               <select
                 aria-label={inspectionView.kind === 'drone' ? 'Drone part' : 'Pump house part'}
                 className="min-h-7 max-w-[150px] rounded-full bg-transparent pl-1 pr-2"
@@ -2883,6 +2987,29 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
             ) : (
               <span className="max-w-[165px] truncate">{inspectionView.name}</span>
             )}
+            {inspectionView.kind === 'drone' && (
+              <div role="group" aria-label="Drone camera" className="flex gap-0.5 rounded-full bg-[#E9E7DF] p-0.5">
+                {(['Third person', 'First person'] as const).map((label, index) => {
+                  const active = firstPersonView === Boolean(index);
+                  return (
+                    <button
+                      type="button"
+                      key={label}
+                      aria-pressed={active}
+                      onClick={() => changeDroneViewRef.current(Boolean(index))}
+                      className={`min-h-7 rounded-full px-2 ${active ? 'bg-[#141517] text-white' : 'hover:bg-white'}`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+        {firstPersonView && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[5] grid place-items-center">
+            <div className="size-4 rounded-full border border-white/85 shadow-[0_0_2px_#141517]" />
           </div>
         )}
       </div>
