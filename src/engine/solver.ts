@@ -1,7 +1,7 @@
-import { CELL_SIZE_M, SCAN_DWELL_SEC } from '../config/constants'
+import { CELL_SIZE_M, MIN_RETURN_RESERVE_RATIO, SCAN_DWELL_SEC } from '../config/constants'
 import type { DroneId, DronePlan, DroneSpec, GridCoord, MissionPlanResult, MissionTask,
   NoFlyZone, PlannerMode, UnassignedTask, WaypointSegment } from '../types/kestrel'
-import { findPathAStar } from './astar'
+import { findPathAStar, isCellBlocked } from './astar'
 import { getDronePositionAtTime, resolveConflicts } from './deconfliction'
 import { evaluatePlanMetrics, simulateDroneRoute, type FrozenDroneState, type Plans } from './scoring'
 
@@ -12,6 +12,50 @@ export interface SolveMissionInput {
   noFlyZones: NoFlyZone[]
   pauseTimeSec?: number
   priorPlan?: MissionPlanResult | null
+}
+
+export interface ReplanFailure {
+  droneId: DroneId
+  reason: 'blocked_by_closure' | 'insufficient_battery_reserve'
+  pauseTimeSec: number
+  message: string
+  blockingZoneIds?: string[]
+  minReturnChargePct?: number
+}
+
+export class ReplanInfeasibleError extends Error {
+  constructor(readonly failure: ReplanFailure) {
+    super(failure.message)
+    this.name = 'ReplanInfeasibleError'
+  }
+}
+
+function returnFailure(drone: DroneSpec, reason: ReplanFailure['reason'], pauseTimeSec: number,
+  start: GridCoord, zones: NoFlyZone[], cache: Map<string, GridCoord[] | null>): ReplanFailure {
+  const { id: droneId, depot } = drone
+  const blockingZoneIds = zones.filter(zone => zone.active && isCellBlocked(depot, [zone])).map(zone => zone.id)
+  if (reason === 'blocked_by_closure') {
+    const message = blockingZoneIds.length
+      ? `${droneId} cannot return to depot because the depot lies inside an active no-fly zone.`
+      : `${droneId} cannot return to depot because active no-fly zones block every route home.`
+    return { droneId, reason, pauseTimeSec, message, blockingZoneIds }
+  }
+
+  const reservePct = MIN_RETURN_RESERVE_RATIO * 100
+  const failure: ReplanFailure = { droneId, reason, pauseTimeSec,
+    message: `${droneId} cannot reach depot with the required ${reservePct}% reserve.` }
+  if (blockingZoneIds.length) return failure
+
+  // Use the same rounded pause cell and cached route as the return simulation.
+  const path = findPathAStar(start, depot, zones, cache)
+  const cells = path ? path.length - 1 : Math.hypot(start.x - depot.x, start.y - depot.y)
+  const flightPct = cells * CELL_SIZE_M * drone.burnWhPerKm * 100 / (1000 * drone.batteryWh)
+  const required = Math.ceil(reservePct + flightPct)
+  if (required > reservePct && required <= 100) {
+    failure.minReturnChargePct = required
+    failure.message = `${droneId} is airborne and needs at least ${required}% charge to reach depot with ${reservePct}% reserve.`
+  }
+  return failure
 }
 
 function freeze(drone: DroneSpec, plan: DronePlan, pause: number): FrozenDroneState {
@@ -63,7 +107,13 @@ export function solveMission(input: SolveMissionInput): MissionPlanResult {
       state.completedTaskIds.forEach(id => completed.add(id))
     }
     const base = simulate(d, [])
-    if (!base.feasible) throw new Error(`${d.id} cannot return to depot: ${base.reason}`)
+    if (!base.feasible) {
+      if (base.reason !== 'blocked_by_closure' && base.reason !== 'insufficient_battery_reserve') {
+        throw new Error(`${d.id} cannot return to depot: ${base.reason}`)
+      }
+      const start = frozen.get(d.id)?.startCoord ?? d.depot
+      throw new ReplanInfeasibleError(returnFailure(d, base.reason, pauseTimeSec, start, noFlyZones, cache))
+    }
     plans[d.id] = base.plan
   }
   const pending = tasks.filter(t => !completed.has(t.id)).sort((a, b) => a.id.localeCompare(b.id))

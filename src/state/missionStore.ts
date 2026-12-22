@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { GRID_COLS, GRID_ROWS, SCAN_DWELL_SEC } from '../config/constants'
 import { SCENARIOS } from '../data/scenarios'
-import { solveMission, type SolveMissionInput } from '../engine/solver'
+import { ReplanInfeasibleError, solveMission, type ReplanFailure, type SolveMissionInput } from '../engine/solver'
 import type { DroneId, DroneSpec, GridCoord, MissionPlanResult, MissionTask, NoFlyZone,
   PlannerMode, ScenarioPreset, SensorType, TaskPriority } from '../types/kestrel'
 import { computePlanDiff } from './diff'
@@ -13,6 +13,7 @@ type SelectedEntity = { kind: 'drone'; id: DroneId } |
   { kind: 'task' | 'conflict' | 'zone'; id: string } | null
 type PlaybackSpeed = 1 | 5 | 10
 type ZoneRect = Pick<NoFlyZone, 'xMin' | 'xMax' | 'yMin' | 'yMax'> & { label?: string }
+type CommittedSnapshot = Pick<SolveMissionInput, 'drones' | 'tasks' | 'noFlyZones'> & { currentTimeSec: number }
 
 export interface MissionStoreState {
   scenarioId: ScenarioId
@@ -28,6 +29,8 @@ export interface MissionStoreState {
   isDrawerOpen: boolean
   isDirty: boolean
   dirtyHints: string[]
+  replanError: ReplanFailure | null
+  committedSnapshot: CommittedSnapshot | null
   kestrelPlan: MissionPlanResult
   greedyPlan: MissionPlanResult
   beforePlan: MissionPlanResult | null
@@ -67,6 +70,8 @@ function loadScenario(scenarioId: ScenarioId) {
   return {
     scenarioId, scenario, drones, tasks, noFlyZones,
     ...solveBoth({ drones, tasks, noFlyZones, pauseTimeSec: 0, priorPlan: null }),
+    replanError: null,
+    committedSnapshot: structuredClone({ drones, tasks, noFlyZones, currentTimeSec: 0 }),
     beforePlan: null, beforeGreedyPlan: null, showBeforeAfter: false, isDirty: false,
     dirtyHints: [], selectedEntity: null, activeTool: 'inspect' as const,
   }
@@ -132,21 +137,54 @@ export function createMissionStore() {
     const drone = state.drones.find(item => item.id === droneId)
     const pct = clamp(Math.round(chargePct), 15, 100)
     if (!drone || drone.initialChargePct === pct) return
-    edit({ drones: state.drones.map(item => item.id === droneId ? { ...item, initialChargePct: pct } : item) },
+    edit({ drones: state.drones.map(item => item.id === droneId ? { ...item, initialChargePct: pct } : item),
+      replanError: state.replanError?.droneId === droneId ? null : state.replanError },
       `Set ${droneId} battery to ${pct}%`)
   }
 
   function replanFleet() {
     const { drones, tasks, noFlyZones, kestrelPlan, greedyPlan, playback } = state
     const pauseTimeSec = playback.currentTimeSec
-    const plans = solveBoth({ drones, tasks, noFlyZones, pauseTimeSec,
-      priorPlan: pauseTimeSec > 0 ? kestrelPlan : null })
+    let plans: ReturnType<typeof solveBoth>
+    try {
+      plans = solveBoth({ drones, tasks, noFlyZones, pauseTimeSec,
+        priorPlan: pauseTimeSec > 0 ? kestrelPlan : null })
+    } catch (error) {
+      if (!(error instanceof ReplanInfeasibleError)) throw error
+      update({ replanError: error.failure, isDirty: true, playback: { ...playback, isPlaying: false } })
+      return
+    }
     const lastReturnSec = getActivePlan({ ...state, ...plans }).metrics.lastReturnSec
+    const currentTimeSec = clamp(pauseTimeSec, 0, lastReturnSec)
     update({
       ...plans, beforePlan: kestrelPlan, beforeGreedyPlan: greedyPlan,
+      replanError: null, committedSnapshot: structuredClone({ drones, tasks, noFlyZones, currentTimeSec }),
       isDirty: false, dirtyHints: [], showBeforeAfter: true, planRevision: state.planRevision + 1,
-      playback: { ...playback, isPlaying: false, currentTimeSec: clamp(pauseTimeSec, 0, lastReturnSec) },
+      playback: { ...playback, isPlaying: false, currentTimeSec },
     })
+  }
+
+  function discardPendingEdits() {
+    if (!state.committedSnapshot) return
+    const { drones, tasks, noFlyZones } = structuredClone(state.committedSnapshot)
+    const currentTimeSec = clamp(state.playback.currentTimeSec, 0, getActivePlan(state).metrics.lastReturnSec)
+    update({ drones, tasks, noFlyZones, isDirty: false, dirtyHints: [], replanError: null,
+      selectedEntity: null, playback: { ...state.playback, isPlaying: false, currentTimeSec } })
+  }
+
+  function applyReplanRecovery() {
+    const failure = state.replanError
+    if (!failure) return
+    if (failure.reason === 'blocked_by_closure') {
+      if (!failure.blockingZoneIds?.length) return
+      const blockers = new Set(failure.blockingZoneIds)
+      const noFlyZones = state.noFlyZones.map(zone => blockers.has(zone.id) ? { ...zone, active: false } : zone)
+      edit({ noFlyZones, replanError: null }, `Reopened ${failure.droneId} depot`)
+    } else {
+      if (failure.minReturnChargePct === undefined) return
+      setDroneBattery(failure.droneId, failure.minReturnChargePct)
+    }
+    replanFleet()
   }
 
   function scrubToConflict(conflictId: string) {
@@ -182,6 +220,7 @@ export function createMissionStore() {
 
   const actions = {
     selectScenario, resetScenario, replanFleet, runScenarioProof, setTaskPriority, setDroneBattery, scrubToConflict,
+    discardPendingEdits, applyReplanRecovery,
     setPlannerMode: (activeMode: PlannerMode) => update({ activeMode }),
     setShowBeforeAfter: (showBeforeAfter: boolean) => update({ showBeforeAfter }),
     setActiveTool: (activeTool: Tool) => update({ activeTool }),
@@ -228,7 +267,8 @@ export function createMissionStore() {
     toggleNoFlyZone(zoneId: string) {
       const zone = state.noFlyZones.find(item => item.id === zoneId)
       if (!zone) return
-      edit({ noFlyZones: state.noFlyZones.map(item => item.id === zoneId ? { ...item, active: !item.active } : item) },
+      edit({ replanError: null,
+        noFlyZones: state.noFlyZones.map(item => item.id === zoneId ? { ...item, active: !item.active } : item) },
         `${zone.active ? 'Reopened' : 'Blocked'} ${zone.label}`)
     },
 
@@ -236,12 +276,14 @@ export function createMissionStore() {
       const zone = state.noFlyZones.find(item => item.id === zoneId)
       if (!zone) return
       const selection = state.selectedEntity
-      edit({ noFlyZones: state.noFlyZones.filter(item => item.id !== zoneId),
+      edit({ replanError: null, noFlyZones: state.noFlyZones.filter(item => item.id !== zoneId),
         selectedEntity: selection?.kind === 'zone' && selection.id === zoneId ? null : selection },
         `Removed closure ${zone.label}`)
     },
 
     setPlaying(playing: boolean) {
+      // Pending edits have no prior-plan indicator yet, so keep the last valid plan paused.
+      if (playing && (state.replanError || state.isDirty)) return
       const end = getActivePlan(state).metrics.lastReturnSec
       const currentTimeSec = playing && state.playback.currentTimeSec >= end ? 0 : state.playback.currentTimeSec
       setPlayback({ isPlaying: playing && end > 0, currentTimeSec })

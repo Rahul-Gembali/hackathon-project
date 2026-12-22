@@ -3,7 +3,7 @@ import { SCENARIOS } from '../../data/scenarios'
 import type { ScenarioPreset } from '../../types/kestrel'
 import { findPathAStar, isCellBlocked } from '../astar'
 import { detectConflicts, getDronePositionAtTime } from '../deconfliction'
-import { solveMission } from '../solver'
+import { ReplanInfeasibleError, solveMission } from '../solver'
 
 const [highwater, dam, squall] = SCENARIOS
 function edited(scenario: ScenarioPreset) {
@@ -21,6 +21,42 @@ const drained = edited(squall)
 const plan = (scenario: ScenarioPreset) => solveMission({ ...scenario, mode: 'kestrel' })
 
 describe('Highwater', () => {
+  it('covers all six sites with K01 at 15% at launch', () => {
+    const drones = highwater.drones.map(d => d.id === 'K01' ? { ...d, initialChargePct: 15 } : d)
+    const result = solveMission({ ...highwater, drones, mode: 'kestrel', pauseTimeSec: 0 })
+    expect(result.metrics).toMatchObject({ servedCount: 6, coverageRatio: 1, violationsCount: 0 })
+    expect(result.dronePlans.K01.returnChargePct).toBeGreaterThanOrEqual(15)
+  })
+
+  it('identifies every active closure covering the K02 depot at 10 seconds', () => {
+    const { x, y } = highwater.drones.find(d => d.id === 'K02')!.depot
+    const zone = { id: 'a', label: 'Depot', active: true, xMin: x, xMax: x, yMin: y, yMax: y }
+    const noFlyZones = [zone, { ...zone, id: 'b' }, { ...zone, id: 'inactive', active: false }]
+    const priorPlan = plan(highwater)
+    expect(() => solveMission({ ...highwater, mode: 'kestrel', priorPlan, pauseTimeSec: 10, noFlyZones }))
+      .toThrowError(expect.objectContaining({ failure: expect.objectContaining({
+        droneId: 'K02', reason: 'blocked_by_closure', pauseTimeSec: 10, blockingZoneIds: ['a', 'b'],
+      }) }))
+  })
+
+  it('charges for the shortest clear detour and rounds the return requirement up', () => {
+    const drone = { ...highwater.drones.find(d => d.id === 'K02')!, speedMs: 10, batteryWh: 100, burnWhPerKm: 21 }
+    const { x, y } = drone.depot
+    const tasks = [{ ...highwater.tasks[0], coord: { x: x + 5, y } }]
+    const priorPlan = solveMission({ mode: 'kestrel', drones: [drone], tasks, noFlyZones: [] })
+    const noFlyZones = [{ id: 'detour', label: 'Detour', active: true, xMin: x + 2, xMax: x + 2, yMin: y, yMax: y }]
+    const replan = (initialChargePct: number) => solveMission({ mode: 'kestrel', tasks, noFlyZones,
+      drones: [{ ...drone, initialChargePct }], priorPlan, pauseTimeSec: 40 })
+    // Six clear cells at 21 Wh/km cost 12.6 Wh in addition to the 15 Wh reserve.
+    expect(() => replan(27)).toThrowError(ReplanInfeasibleError)
+    expect(() => replan(27)).toThrowError(expect.objectContaining({ failure: expect.objectContaining({
+      reason: 'insufficient_battery_reserve', minReturnChargePct: 28,
+    }) }))
+    const recovered = replan(28).dronePlans.K02
+    expect(recovered.returnChargePct).toBeCloseTo(15.4)
+    expect(recovered.segments.filter(s => s.startSec >= 40).every(s => s.kind === 'return')).toBe(true)
+  })
+
   it('assigns Clinic to K01 and hands Pump house to another drone after the closure', () => {
     const before = plan(highwater)
     const after = plan(clinic)

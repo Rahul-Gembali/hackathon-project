@@ -168,6 +168,132 @@ describe('mission store', () => {
   })
 })
 
+describe('Highwater mid-mission replan recovery', () => {
+  function atTenSeconds() {
+    const store = createMissionStore()
+    store.setPlaying(true)
+    store.tickPlayback(2)
+    expect(store.getState().playback.currentTimeSec).toBe(10)
+    return store
+  }
+
+  function blockDepot(store: ReturnType<typeof createMissionStore>) {
+    const { x, y } = store.getState().drones.find(d => d.id === 'K02')!.depot
+    store.addNoFlyZone({ xMin: x, xMax: x, yMin: y, yMax: y })
+    return store.getState().noFlyZones.at(-1)!.id
+  }
+
+  function expectRejected(store: ReturnType<typeof createMissionStore>) {
+    const prior = store.getState()
+    expect(() => store.replanFleet()).not.toThrow()
+    store.setPlaying(true)
+    store.tickPlayback(1)
+    const state = store.getState()
+    expect(state).toMatchObject({ isDirty: true, showBeforeAfter: prior.showBeforeAfter,
+      planRevision: prior.planRevision, playback: { isPlaying: false, currentTimeSec: 10 },
+      replanError: { droneId: 'K02', pauseTimeSec: 10, message: expect.stringContaining('K02') } })
+    expect(state.kestrelPlan).toBe(prior.kestrelPlan)
+    expect(state.greedyPlan).toBe(prior.greedyPlan)
+    expect(state.committedSnapshot).toBe(prior.committedSnapshot)
+    return state.replanError!
+  }
+
+  it('reopens only the K02 depot closure and immediately replans', () => {
+    const store = atTenSeconds()
+    store.addNoFlyZone({ xMin: 0, xMax: 0, yMin: 0, yMax: 0 })
+    const id = blockDepot(store)
+    expect(expectRejected(store)).toMatchObject({ reason: 'blocked_by_closure', blockingZoneIds: [id] })
+    store.applyReplanRecovery()
+    const state = store.getState()
+    expect(state.noFlyZones.filter(zone => zone.active).map(zone => zone.id)).toEqual(['nfz-custom-1'])
+    expect(state).toMatchObject({ replanError: null, isDirty: false, dirtyHints: [], showBeforeAfter: true,
+      committedSnapshot: { currentTimeSec: 10, noFlyZones: state.noFlyZones } })
+  })
+
+  it('restores the minimum airborne K02 charge and lands with reserve in both plans', () => {
+    const store = atTenSeconds()
+    store.setDroneBattery('K02', 15)
+    const failure = expectRejected(store)
+    expect(failure.reason).toBe('insufficient_battery_reserve')
+    expect(failure.minReturnChargePct).toBeGreaterThan(15)
+    expect(failure.minReturnChargePct).toBeLessThanOrEqual(100)
+    store.applyReplanRecovery()
+    const state = store.getState()
+    expect(state).toMatchObject({ replanError: null, isDirty: false, playback: { currentTimeSec: 10, isPlaying: false } })
+    expect(state.drones.find(d => d.id === 'K02')!.initialChargePct).toBe(failure.minReturnChargePct)
+    for (const plan of [state.kestrelPlan, state.greedyPlan]) {
+      expect(plan.dronePlans.K02.returnChargePct).toBeGreaterThanOrEqual(15)
+      expect(plan.dronePlans.K02.segments.at(-1)?.kind).toBe('return')
+    }
+    store.setPlaying(true)
+    expect(store.getState().playback.isPlaying).toBe(true)
+  })
+
+  it.each(['closure', 'battery'])('discards all pending edits after a %s failure at the current time', cause => {
+    const store = atTenSeconds()
+    const snapshot = store.getState().committedSnapshot!
+    expect(snapshot.currentTimeSec).toBe(0)
+    store.addTaskAt({ x: 8, y: 17 })
+    if (cause === 'closure') blockDepot(store)
+    else store.setDroneBattery('K02', 15)
+    expectRejected(store)
+    store.discardPendingEdits()
+    const state = store.getState()
+    expect(state).toMatchObject({ isDirty: false, dirtyHints: [], replanError: null, selectedEntity: null,
+      playback: { currentTimeSec: 10, isPlaying: false } })
+    expect(state.tasks).toEqual(snapshot.tasks)
+    expect(state.drones).toEqual(snapshot.drones)
+    expect(state.noFlyZones).toEqual(snapshot.noFlyZones)
+  })
+
+  it('preserves the latest successful edits and comparison history across a rejected replan', () => {
+    const store = atTenSeconds()
+    store.cycleTaskPriority('hw-pump')
+    store.replanFleet()
+    const committed = store.getState()
+    store.removeTask('hw-pump')
+    store.setDroneBattery('K02', 15)
+    expectRejected(store)
+    store.discardPendingEdits()
+    expect(store.getState().tasks).toEqual(committed.tasks)
+    expect(store.getState().beforePlan).toBe(committed.beforePlan)
+    expect(store.getState().beforeGreedyPlan).toBe(committed.beforeGreedyPlan)
+  })
+
+  it('keeps the rejection through unrelated edits and clears it when K02 charge changes', () => {
+    const store = atTenSeconds()
+    store.setDroneBattery('K02', 15)
+    const failure = expectRejected(store)
+    store.setDroneBattery('K01', 89)
+    store.cycleTaskPriority('hw-school')
+    expect(store.getState().replanError).toBe(failure)
+    store.setDroneBattery('K02', 95)
+    store.setPlaying(true)
+    expect(store.getState()).toMatchObject({ replanError: null, isDirty: true, playback: { isPlaying: false } })
+  })
+
+  it('clears rejection on zone changes, reset and scenario switch', () => {
+    const store = atTenSeconds()
+    const id = blockDepot(store)
+    expectRejected(store)
+    store.toggleNoFlyZone(id)
+    expect(store.getState().replanError).toBeNull()
+    store.toggleNoFlyZone(id)
+    expectRejected(store)
+    store.removeNoFlyZone(id)
+    expect(store.getState().replanError).toBeNull()
+    blockDepot(store)
+    expectRejected(store)
+    store.resetScenario()
+    expect(store.getState()).toMatchObject({ replanError: null, committedSnapshot: { currentTimeSec: 0 } })
+    store.scrubTo(10)
+    blockDepot(store)
+    expectRejected(store)
+    store.selectScenario('squall')
+    expect(store.getState()).toMatchObject({ replanError: null, committedSnapshot: { tasks: SCENARIOS[2].tasks } })
+  })
+})
+
 describe('plan diff', () => {
   it('formats missing values, arrivals and signed deltas', () => {
     expect([null, undefined, 0, 130, 270, 420].map(formatClockMMSS))
