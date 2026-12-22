@@ -1711,6 +1711,8 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       // Floating HTML overlay pools (crisp typography with zero React re-renders)
       const taskLabelEls = new Map<string, HTMLButtonElement>();
       const droneLabelEls = new Map<DroneId, HTMLButtonElement>();
+      const dronePinLayout = new Map<HTMLElement, { x: number; y: number; w: number; h: number; offset: number }>();
+      let hoveredDronePin: HTMLButtonElement | null = null;
       const caliperPillEl = document.createElement('div');
       caliperPillEl.className =
         'pointer-events-none absolute z-20 hidden -translate-x-1/2 -translate-y-1/2 rounded px-2 py-0.5 font-mono text-[10px] font-semibold text-white shadow-lg whitespace-nowrap tabular-nums';
@@ -1818,11 +1820,25 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className =
-            'flight-pin pointer-events-auto absolute left-0 top-0 inline-flex items-center gap-1 rounded bg-[#141517] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white shadow-[0_3px_10px_rgba(20,21,23,0.22)] transition-transform hover:scale-105 cursor-pointer whitespace-nowrap';
+            'flight-pin pointer-events-auto absolute left-0 top-0 inline-flex items-center gap-1 rounded bg-[#141517] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white shadow-[0_3px_10px_rgba(20,21,23,0.22)] hover:text-[#FFE3B8] cursor-pointer whitespace-nowrap touch-manipulation';
+          btn.style.display = 'none';
           btn.style.borderBottom = `2px solid ${drone.color}`;
+          btn.title = `Inspect ${drone.id} · ${drone.label}`;
+          btn.onpointerenter = () => { hoveredDronePin = btn; };
+          btn.onpointerdown = () => { hoveredDronePin = btn; };
+          const releasePin = () => {
+            if (hoveredDronePin === btn) hoveredDronePin = null;
+          };
+          btn.onpointerleave = releasePin;
+          btn.onpointercancel = releasePin;
           btn.innerHTML = `<span>${drone.id}</span><span class="rounded bg-white/15 px-1 text-[8px] font-medium">${sensorCodes(drone.sensors)}</span>`;
           btn.onclick = (e) => {
             e.stopPropagation();
+            releasePin();
+            if (missionStore.getState().activeTool !== 'inspect') {
+              missionStore.setActiveTool('inspect');
+              reticleMesh.visible = false;
+            }
             inspectDrone(drone);
           };
           overlay.appendChild(btn);
@@ -2414,19 +2430,41 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         const tasksById = new Map(state.tasks.map((task) => [task.id, task]));
         const rect = container.getBoundingClientRect();
 
+        const batteryTray = state.activeTool === 'battery'
+          ? document.getElementById('fleet-charge-panel')?.getBoundingClientRect()
+          : null;
         const occupied: { x: number; y: number; w: number; h: number }[] = [];
+        const heldPin = labels ? hoveredDronePin : null;
+        const heldBounds = heldPin ? dronePinLayout.get(heldPin) : undefined;
+        if (heldBounds) occupied.push(heldBounds);
+
         const placePin = (el: HTMLElement, x: number, y: number, above: boolean) => {
+          if (el === heldPin && heldBounds) return;
           const w = el.offsetWidth, h = el.offsetHeight;
           const cx = clamp(x, w / 2 + 4, rect.width - w / 2 - 4);
-          let cy = above ? y - h / 2 : y;
-          // Slide along the leader line to keep neighboring pins independently clickable.
-          for (let step = 0; step < 6; step++) {
-            const hit = occupied.find(p => Math.abs(p.x - cx) < (p.w + w) / 2 + 2
-              && Math.abs(p.y - cy) < (p.h + h) / 2 + 1);
-            if (!hit) break;
-            cy = hit.y + (above ? -1 : 1) * ((hit.h + h) / 2 + 2);
+          const trayTop = batteryTray ? batteryTray.top - rect.top - h / 2 - 4 : Infinity;
+          const overTray = !above && batteryTray && y > trayTop
+            && rect.left + cx + w / 2 > batteryTray.left && rect.left + cx - w / 2 < batteryTray.right;
+          const baseY = above ? y - h / 2 : overTray ? trayTop : y;
+          const slideDirection = above || overTray ? -1 : 1;
+          const collisionAt = (py: number, margin = 0) =>
+            occupied.find(p => Math.abs(p.x - cx) < (p.w + w) / 2 + 2 + margin
+              && Math.abs(p.y - py) < (p.h + h) / 2 + 1 + margin);
+
+          // Keep a displaced aircraft badge in place until there is room to move it back.
+          const previousOffset = dronePinLayout.get(el)?.offset ?? 0;
+          let cy = baseY;
+          if (previousOffset * slideDirection > 0 && collisionAt(baseY, 6) && !collisionAt(baseY + previousOffset)) {
+            cy += previousOffset;
           }
-          occupied.push({ x: cx, y: cy, w, h });
+          for (let step = 0; step < 6; step++) {
+            const hit = collisionAt(cy);
+            if (!hit) break;
+            cy = hit.y + slideDirection * ((hit.h + h) / 2 + 2);
+          }
+          const bounds = { x: cx, y: cy, w, h, offset: cy - baseY };
+          occupied.push(bounds);
+          if (!above) dronePinLayout.set(el, bounds);
           el.style.transform = `translate3d(${Math.round(cx - w / 2)}px, ${Math.round(cy - h / 2)}px, 0)`;
         };
 
@@ -2480,7 +2518,8 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           // Update projected HTML drone badge (offset cleanly below halo; compact ID-only chip on phones)
           const labelEl = droneLabelEls.get(drone.id);
           if (labelEl) {
-            const proj = projectWorldToContainer(worldPos);
+            // The model may bob, but the clickable badge follows the flight path.
+            const proj = projectWorldToContainer(gridToWorld(pos.x, pos.y, droneY - bob));
             if (labels && !inspectingDrone && proj && proj.x > -40 && proj.x < rect.width + 40 && proj.y > -20 && proj.y < rect.height + 20) {
               labelEl.style.display = 'inline-flex';
               const sensorSpan = labelEl.querySelectorAll('span')[1];
@@ -2490,6 +2529,8 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
               occupied.push({ x: proj.x, y: proj.y, w: isCompactView ? 26 : 62, h: isCompactView ? 18 : 38 });
             } else {
               labelEl.style.display = 'none';
+              dronePinLayout.delete(labelEl);
+              if (hoveredDronePin === labelEl) hoveredDronePin = null;
             }
           }
         }

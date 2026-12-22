@@ -125,7 +125,7 @@ export function CommandDock() {
       )}
 
       {activeTool === 'battery' && (
-        <div className="pointer-events-auto w-full max-w-[420px] rounded-xl border border-[#DCD8CC] bg-[#F6F5F0]/96 p-3 text-[#141517] shadow-[0_8px_24px_rgba(20,21,23,0.10)] backdrop-blur-md">
+        <div id="fleet-charge-panel" className="pointer-events-auto w-full max-w-[420px] rounded-xl border border-[#DCD8CC] bg-[#F6F5F0]/96 p-3 text-[#141517] shadow-[0_8px_24px_rgba(20,21,23,0.10)] backdrop-blur-md">
           <div className="mb-2 flex items-center justify-between">
             <span className="font-mono text-[10px] font-semibold tracking-[0.05em] text-[#141517]/60 uppercase">
               Starting fleet charge (15%–100%)
