@@ -18,6 +18,7 @@ import {
   MIN_SEPARATION_M,
   PALETTE,
 } from '../../config/constants';
+import { findPracticeStop, PRACTICE_STOPS, type PracticeStop } from '../../data/practiceStops';
 import { getDronePositionAtTime } from '../../engine/deconfliction';
 import { formatClockMMSS, formatSignedDelta } from '../../state/diff';
 import {
@@ -1135,7 +1136,120 @@ function createShadowDiscTexture(): THREE.CanvasTexture {
 }
 
 // Build miniature architectural building/structure mesh for a task site
-function createSiteMiniature(task: MissionTask): THREE.Group {
+function addPracticeStopDetails(group: THREE.Group, model: PracticeStop['model']) {
+  const parts = new ModelParts();
+  const steel = '#46686B', cream = '#F3E6CD', gold = '#DEAC50';
+  if (model === 'water-tower') {
+    for (const x of [-0.24, 0.24]) for (const z of [-0.24, 0.24]) {
+      parts.add('box', '#B8B4A6', x, 0.10, z, 0.16, 0.10, 0.16);
+      parts.add('round', steel, x, 0.53, z, 0.062, 0.94, 0.062);
+    }
+    for (const z of [-0.24, 0.24]) {
+      for (const sign of [-1, 1]) parts.add('box', steel, 0, 0.57, z, 0.036, 0.86, 0.036,
+        0, 0, sign * 0.58);
+    }
+    parts.add('round', '#5E8388', 0, 1.16, 0, 0.81, 0.49, 0.81);
+    for (const y of [0.95, 1.33]) parts.add('round', cream, 0, y, 0, 0.84, 0.053, 0.84);
+    parts.add('ball', '#6F9291', 0, 1.41, 0, 0.78, 0.25, 0.78);
+    for (const x of [-0.10, 0.10]) parts.add('round', gold, x, 0.63, 0.35, 0.027, 1.08, 0.027);
+    for (let i = 0; i < 9; i++) parts.add('box', gold, 0, 0.16 + i * 0.112, 0.35, 0.20, 0.024, 0.029);
+    plaque(group, 'WATER', 0, 1.14, 0.408, 0.36);
+  } else if (model === 'greenhouse') {
+    const acrylic = new THREE.MeshStandardMaterial({
+      color: '#BDE7D4', transparent: true, opacity: 0.32, depthWrite: false, roughness: 0.18,
+    });
+    for (const z of [-0.29, 0.29]) {
+      const shell = new THREE.Mesh(new RoundedBoxGeometry(1.06, 0.49, 0.49, 3, 0.18), acrylic);
+      shell.position.set(0, 0.33, z);
+      group.add(shell);
+      for (let i = -2; i <= 2; i++) {
+        for (const side of [-1, 1]) {
+          const row = z + side * 0.128;
+          parts.add('box', '#7D6449', i * 0.18, 0.115, row, 0.15, 0.08, 0.17);
+          parts.add('ball', i % 2 === 0 ? '#5F8E49' : '#859C40', i * 0.18, 0.196, row, 0.16, 0.16, 0.14);
+        }
+      }
+      for (const x of [-0.53, -0.26, 0, 0.26, 0.53]) {
+        for (const side of [-1, 1]) {
+          parts.add('box', steel, x, 0.23, z + side * 0.224, 0.023, 0.30, 0.024);
+          parts.add('box', steel, x, 0.47, z + side * 0.117, 0.022, 0.024, 0.275,
+            side * 0.66);
+        }
+      }
+      parts.add('box', cream, 0, 0.557, z, 1.09, 0.025, 0.03);
+    }
+  } else if (model === 'solar') {
+    for (const row of [-0.29, 0.12]) {
+      for (const x of [-0.35, 0, 0.35]) {
+        parts.add('box', steel, x, 0.165, row, 0.048, 0.18, 0.055);
+        parts.at(x, 0.275, row, 0, () => {
+          parts.add('box', '#C8C6B5', 0, 0, 0, 0.324, 0.036, 0.30, -0.36);
+          parts.add('box', '#234865', 0, 0.022, 0, 0.301, 0.021, 0.276, -0.36);
+          for (const offset of [-0.093, 0, 0.093]) {
+            parts.add('box', '#6C91A8', offset, 0.037, 0, 0.007, 0.009, 0.273, -0.36);
+          }
+        });
+      }
+    }
+    parts.add('box', cream, -0.33, 0.21, 0.385, 0.27, 0.27, 0.19);
+    parts.add('box', gold, -0.33, 0.24, 0.49, 0.095, 0.08, 0.025);
+    parts.add('box', '#BAAA89', 0.1, 0.09, 0.41, 0.54, 0.025, 0.145);
+  } else if (model === 'depot' || model === 'boat-depot') {
+    parts.add('box', cream, 0, 0.43, -0.14, 1.06, 0.72, 0.73);
+    parts.add('roof', steel, 0, 0.85, -0.14, 1.17, 0.22, 0.83);
+    for (const x of [-0.254, 0.254]) {
+      parts.add('box', '#4C5C61', x, 0.37, 0.233, 0.42, 0.59, 0.026);
+      for (let i = 0; i < 8; i++) {
+        parts.add('box', '#78888B', x, 0.123 + i * 0.071, 0.252, 0.42, 0.011, 0.02);
+      }
+      for (const side of [-1, 1]) parts.add('round', gold, x + side * 0.21, 0.154, 0.35, 0.035, 0.16, 0.035);
+    }
+    parts.add('box', '#B7AE9B', 0, 0.085, 0.404, 1.07, 0.018, 0.29);
+    const boat = model === 'boat-depot';
+    const body = new THREE.Mesh(new RoundedBoxGeometry(0.225, 0.11, 0.38, 3, 0.055),
+      new THREE.MeshStandardMaterial({ color: '#BA553E' }));
+    body.position.set(0.24, 0.155, 0.40);
+    body.rotation.y = -0.29;
+    body.castShadow = true;
+    group.add(body);
+    parts.at(0.24, 0.155, 0.40, -0.29, () => {
+      if (boat) {
+        parts.add('box', '#374D59', 0, 0.054, -0.02, 0.144, 0.026, 0.235);
+        for (const z of [-0.07, 0.067]) parts.add('box', cream, 0, 0.078, z, 0.138, 0.031, 0.046);
+        parts.add('box', '#333F48', 0, 0.033, -0.189, 0.071, 0.091, 0.048);
+        parts.add('box', '#BA553E', 0, 0.056, 0.137, 0.109, 0.023, 0.064);
+      } else {
+        parts.add('box', '#334B5A', 0, 0.079, 0.09, 0.159, 0.067, 0.125);
+        parts.add('box', cream, 0, 0.114, 0.09, 0.17, 0.02, 0.126);
+        parts.add('box', '#4F4942', 0, -0.043, 0, 0.23, 0.045, 0.273);
+      }
+    });
+    plaque(group, boat ? 'RESCUE' : 'SERVICE', 0, 0.681, 0.257, 0.29);
+  } else {
+    for (const x of [-0.29, 0.29]) for (const z of [-0.27, 0.23]) {
+      parts.add('box', '#8B6F54', x, 0.65, z, 0.065, 1.15, 0.065);
+    }
+    parts.add('box', '#AA8A65', 0, 0.73, -0.02, 0.77, 0.067, 0.65);
+    parts.add('hip', steel, 0, 1.29, -0.02, 0.90, 0.26, 0.78);
+    for (const y of [0.89, 1.03]) {
+      parts.add('box', cream, 0, y, -0.31, 0.62, 0.035, 0.035);
+      for (const x of [-0.31, 0.31]) parts.add('box', cream, x, y, -0.025, 0.035, 0.035, 0.55);
+    }
+    for (let i = 0; i < 7; i++) {
+      parts.add('box', '#B18F6B', 0, 0.13 + i * 0.086, 0.71 - i * 0.069, 0.28, 0.057, 0.088);
+    }
+    for (const x of [-0.16, 0.16]) {
+      parts.add('round', cream, x, 0.27, 0.71, 0.023, 0.27, 0.023);
+      parts.add('round', cream, x, 0.84, 0.275, 0.023, 0.35, 0.023);
+      parts.add('box', cream, x, 0.614, 0.493, 0.027, 0.025, 0.70, 0.86);
+    }
+    parts.add('round', '#475D64', 0.19, 0.89, -0.134, 0.035, 0.26, 0.035);
+    parts.add('round', '#253D4D', 0.19, 1.051, -0.147, 0.096, 0.20, 0.096, Math.PI / 2);
+  }
+  parts.mount(group);
+}
+
+function createSiteMiniature(task: MissionTask, practice?: PracticeStop): THREE.Group {
   const group = new THREE.Group();
   const name = task.name.toLowerCase();
   const stoneMat = new THREE.MeshStandardMaterial({ color: '#E6E2D8', roughness: 0.85, metalness: 0.02 });
@@ -1150,7 +1264,9 @@ function createSiteMiniature(task: MissionTask): THREE.Group {
   base.castShadow = true;
   group.add(base);
 
-  if (task.requiredSensor === 'relay' || name.includes('mast') || name.includes('beacon')) {
+  if (practice) {
+    addPracticeStopDetails(group, practice.model);
+  } else if (task.requiredSensor === 'relay' || name.includes('mast') || name.includes('beacon')) {
     const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.055, 1.45, 6), darkMat);
     const structure = new ModelParts();
     for (const side of [-1, 1]) {
@@ -1897,7 +2013,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         lightMeshes(zonesGroup);
       };
 
-      const rebuildTasks = (tasks: MissionTask[]) => {
+      const rebuildTasks = (tasks: MissionTask[], scenarioId: ScenarioPreset['id']) => {
         disposeContents(tasksGroup, shadows);
         taskModels.clear();
         const activeIds = new Set(tasks.map((t) => t.id));
@@ -1908,7 +2024,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           }
         }
         for (const task of tasks) {
-          const mini = createSiteMiniature(task);
+          const mini = createSiteMiniature(task, findPracticeStop(scenarioId, task.id));
           mini.position.copy(gridToWorld(task.coord.x, task.coord.y, 0));
           if (task.id === 'hw-pump') mini.position.z -= 0.61;
           mini.position.y = groundHeight(mini.position.x, mini.position.z);
@@ -1922,8 +2038,11 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
               'site-pin pointer-events-auto absolute left-0 top-0 flex flex-col items-center gap-0.5 cursor-pointer group focus:outline-none';
             btn.onclick = (e) => {
               e.stopPropagation();
-              if (e.shiftKey) missionStore.cycleTaskPriority(task.id);
-              else inspectTask(taskModels.get(task.id)?.userData.task ?? task);
+              if (e.shiftKey && missionStore.getState().tasks.some(item => item.id === task.id)) {
+                missionStore.cycleTaskPriority(task.id);
+              } else {
+                inspectTask(taskModels.get(task.id)?.userData.task ?? task);
+              }
             };
             overlay.appendChild(btn);
             taskLabelEls.set(task.id, btn);
@@ -2213,7 +2332,8 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           }
           // Preserve grid-based picking for small sites when labels are hidden.
           if (cell && !layersRef.current.labels && !inspection) {
-            const task = state.tasks.find(item => item.coord.x === cell.x && item.coord.y === cell.y);
+            const task = state.tasks.find(item => item.coord.x === cell.x && item.coord.y === cell.y)
+              ?? PRACTICE_STOPS[state.scenarioId].find(item => item.coord.x === cell.x && item.coord.y === cell.y);
             if (task) {
               inspectTask(task);
               return;
@@ -2304,10 +2424,12 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         }
 
         // Rebuild dynamic layers only when their signature changes
-        const terrainKey = state.scenarioId + JSON.stringify(state.tasks.map(task => task.coord));
+        const previewStops = PRACTICE_STOPS[state.scenarioId].filter(stop => !state.tasks.some(task => task.id === stop.id));
+        const mapSites = [...state.tasks, ...previewStops];
+        const terrainKey = state.scenarioId + JSON.stringify(mapSites.map(task => task.coord));
         if (terrainKey !== lastTerrainKey) {
           lastTerrainKey = terrainKey;
-          rebuildScenarioTerrain(state.scenario, state.tasks);
+          rebuildScenarioTerrain(state.scenario, mapSites);
           ensureDroneVisuals(state.drones);
         }
         if (state.planRevision !== lastPlanRevision) {
@@ -2319,10 +2441,10 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           lastZonesKey = zonesKey;
           rebuildZones(state.noFlyZones);
         }
-        const tasksKey = JSON.stringify(state.tasks.map((t) => [t.id, t.priority, t.coord, t.requiredSensor, t.name]));
+        const tasksKey = state.scenarioId + JSON.stringify(mapSites.map((t) => [t.id, t.priority, t.coord, t.requiredSensor, t.name]));
         if (tasksKey !== lastTasksKey) {
           lastTasksKey = tasksKey;
-          rebuildTasks(state.tasks);
+          rebuildTasks(mapSites, state.scenarioId);
         }
         const activePlan = getActivePlan(state);
         const routesKey = `${state.scenarioId}:${state.planRevision}:${state.activeMode}:${state.showBeforeAfter}:${state.isDirty}:${zonesKey}`;
@@ -2542,7 +2664,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         const selectedTaskId = state.selectedEntity?.kind === 'task' ? state.selectedEntity.id : null;
         const priorPlan = getPriorPlanForActiveMode(state);
 
-        for (const task of state.tasks) {
+        for (const task of mapSites) {
           const el = taskLabelEls.get(task.id);
           if (!el) continue;
           const proj = projectWorldToContainer(gridToWorld(task.coord.x, task.coord.y, 1.35));
@@ -2557,6 +2679,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const isMissed = unassignedSet.has(task.id);
           const isSel = selectedTaskId === task.id;
           const arrival = activePlan.taskArrivalMap[task.id]?.arrivalSec ?? null;
+          const isPractice = !tasksById.has(task.id);
           const isP1 = task.priority === 'P1';
           const deltaText =
             state.showBeforeAfter && priorPlan && row && (row.status === 'handoff' || row.status === 'shifted')
@@ -2567,12 +2690,13 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
               ? formatClockMMSS(row.afterArrivalSec)
               : '';
 
-          const dotBg = isP1 ? '#F9662C' : '#FFFFFF';
+          const dotBg = isPractice ? '#E2F2EA' : isP1 ? '#F9662C' : '#FFFFFF';
           const dotBorder = isSel ? '#141517' : isP1 ? '#FFFFFF' : task.priority === 'P2' ? '#141517' : '#6B6860';
-          const dotFg = isP1 ? '#FFFFFF' : '#141517';
-          const nextKey = `${task.name}|${isCompactTask}|${isSel}|${isDone}|${isMissed}|${task.priority}|${addedBadge}|${deltaText}|${arrival ?? ''}`;
+          const dotFg = isPractice ? '#216352' : isP1 ? '#FFFFFF' : '#141517';
+          const nextKey = `${task.name}|${isPractice}|${isCompactTask}|${isSel}|${isDone}|${isMissed}|${task.priority}|${addedBadge}|${deltaText}|${arrival ?? ''}`;
           if (el.dataset.k !== nextKey) {
             el.dataset.k = nextKey;
+            el.title = isPractice ? 'Optional practice stop' : '';
             el.innerHTML =
               (addedBadge
                 ? `<span class="rounded bg-[#F9662C] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white shadow">${addedBadge}</span>`
@@ -2580,7 +2704,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
                   ? `<span class="rounded bg-[#141517] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white shadow">${deltaText}</span>`
                   : '') +
               `<span class="site-glass inline-flex items-center gap-1 rounded-full border border-[#DCD8CC] bg-[#F6F5F0]/94 ${isCompactTask ? 'px-1 py-0.5 text-[8.5px]' : 'px-1.5 py-0.5 text-[10px]'} font-semibold text-[#141517] shadow-sm backdrop-blur-sm whitespace-nowrap">` +
-              `<span class="inline-flex ${isCompactTask ? 'size-3.5 text-[7.5px]' : 'size-4 text-[8.5px]'} items-center justify-center rounded-full font-mono font-bold" style="background:${dotBg};border:1.5px solid ${dotBorder};color:${dotFg}">${task.priority}</span>` +
+              `<span class="inline-flex ${isCompactTask ? 'size-3.5 text-[7.5px]' : 'size-4 text-[8.5px]'} items-center justify-center rounded-full font-mono font-bold" style="background:${dotBg};border:1.5px solid ${dotBorder};color:${dotFg}">${isPractice ? '+' : task.priority}</span>` +
               `<span class="site-name"></span>` +
               (isDone ? `<span class="size-2 rounded-full bg-[#00776B]" title="Completed"></span>` : '') +
               (isMissed ? `<span class="size-2 rounded-full bg-[#D92D20]" title="Unassigned"></span>` : '') +
@@ -2652,7 +2776,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
           const sel = state.selectedEntity;
           let next: { x: number; y: number } | null = null;
           if (sel?.kind === 'task') {
-            const task = state.tasks.find((item) => item.id === sel.id);
+            const task = mapSites.find((item) => item.id === sel.id);
             if (task) next = projectFnRef.current(task.coord, 1.45);
           } else if (sel?.kind === 'drone') {
             const dr = state.drones.find((item) => item.id === sel.id);

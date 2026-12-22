@@ -20,6 +20,30 @@ describe('mission store', () => {
     }
   })
 
+  it('adds a practice stop once and plans its scan only after replan', () => {
+    const store = createMissionStore()
+    const initial = store.getState()
+    store.addPracticeStop('db-lookout')
+    expect(store.getState()).toBe(initial)
+
+    store.addPracticeStop('hw-water-tower')
+    store.addPracticeStop('hw-water-tower')
+    const pending = store.getState()
+    expect(pending.tasks.filter(task => task.id === 'hw-water-tower')).toHaveLength(1)
+    expect(pending).toMatchObject({
+      isDirty: true,
+      selectedEntity: { kind: 'task', id: 'hw-water-tower' },
+    })
+    expect(pending.kestrelPlan).toBe(initial.kestrelPlan)
+
+    store.replanFleet()
+    expect(store.getState()).toMatchObject({ isDirty: false, replanError: null })
+    expect(store.getState().kestrelPlan.taskArrivalMap['hw-water-tower']?.arrivalSec).toBeGreaterThan(0)
+
+    store.resetScenario()
+    expect(store.getState().tasks.some(task => task.id === 'hw-water-tower')).toBe(false)
+  })
+
   it('shows the computed Highwater clinic call and handoffs', () => {
     const store = createMissionStore()
     store.runScenarioProof()

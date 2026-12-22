@@ -1,6 +1,7 @@
 import * as Slider from '@radix-ui/react-slider';
 import { useEffect, useState, type CSSProperties } from 'react';
-import { Eye, EyeOff, Lock, Play, Trash2, X } from 'lucide-react';
+import { Eye, EyeOff, Lock, Play, Plus, Trash2, X } from 'lucide-react';
+import { findPracticeStop } from '../../data/practiceStops';
 import { CELL_SIZE_M } from '../../config/constants';
 import { formatClockMMSS, formatSignedDelta } from '../../state/diff';
 import {
@@ -44,6 +45,7 @@ function useViewportSize() {
 
 export function MapInspector({ anchor }: MapInspectorProps) {
   const selectedEntity = useMissionStore((s) => s.selectedEntity);
+  const scenarioId = useMissionStore((s) => s.scenarioId);
   const drones = useMissionStore((s) => s.drones);
   const tasks = useMissionStore((s) => s.tasks);
   const noFlyZones = useMissionStore((s) => s.noFlyZones);
@@ -98,6 +100,31 @@ export function MapInspector({ anchor }: MapInspectorProps) {
   const renderBody = () => {
     if (selectedEntity.kind === 'task') {
       const task = tasks.find((t) => t.id === selectedEntity.id);
+      const practice = findPracticeStop(scenarioId, selectedEntity.id);
+      if (!task && practice) {
+        return (
+          <div className="space-y-2.5">
+            <div className="pr-6">
+              <div className="font-mono text-[10px] font-semibold uppercase text-[#216352]">Practice stop</div>
+              <h3 className="text-[15px] font-bold" style={{ fontFamily: 'var(--font-display)' }}>
+                {practice.name}
+              </h3>
+            </div>
+            <p className="text-[12px] leading-snug text-[#141517]/75">{practice.description}</p>
+            <div className="font-mono text-[10px] uppercase text-[#141517]/65">
+              {practice.priority} · {practice.requiredSensor} scan
+            </div>
+            <button
+              type="button"
+              onClick={() => missionStore.addPracticeStop(practice.id)}
+              className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#141517] px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-[#29343A]"
+            >
+              <Plus aria-hidden="true" className="size-3.5" />
+              Add to mission
+            </button>
+          </div>
+        );
+      }
       if (!task) return null;
       const row = diff.rows.find((r) => r.taskId === task.id);
       const unassigned = activePlan.unassigned.find((u) => u.taskId === task.id);

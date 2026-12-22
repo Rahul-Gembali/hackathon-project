@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { GRID_COLS, GRID_ROWS, SCAN_DWELL_SEC } from '../config/constants'
+import { findPracticeStop } from '../data/practiceStops'
 import { SCENARIOS } from '../data/scenarios'
 import { ReplanInfeasibleError, solveMission, type ReplanFailure, type SolveMissionInput } from '../engine/solver'
 import type { DroneId, DroneSpec, GridCoord, MissionPlanResult, MissionTask, NoFlyZone,
@@ -237,6 +238,15 @@ export function createMissionStore() {
       }
       edit({ tasks: [...state.tasks, task], selectedEntity: { kind: 'task', id: task.id } },
         `Added ${task.name} (${task.priority} ${task.requiredSensor})`)
+    },
+
+    addPracticeStop(id: string) {
+      const stop = findPracticeStop(state.scenarioId, id)
+      if (!stop || state.tasks.some(task => task.id === id)) return
+      const { name, priority, requiredSensor, coord } = stop
+      const task: MissionTask = { id, name, priority, requiredSensor, coord: { ...coord } }
+      edit({ tasks: [...state.tasks, task], selectedEntity: { kind: 'task', id } },
+        `Added ${name} (${priority} ${requiredSensor})`)
     },
 
     cycleTaskPriority(taskId: string) {
