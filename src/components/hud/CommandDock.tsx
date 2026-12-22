@@ -242,7 +242,7 @@ export function CommandDock() {
                 title={pendingTitle}
                 className={cn(
                   'relative inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F9662C] px-2.5 py-1 text-[11.5px] font-semibold text-white',
-                  'shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_6px_18px_-4px_rgba(249,102,44,0.48)] transition-all active:scale-[0.98] hover:bg-[#E55820]',
+                  'shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_6px_18px_-4px_rgba(249,102,44,0.48)] transition-all active:scale-[0.96] hover:bg-[#E55820]',
                   isDirty && 'ring-2 ring-[#F9662C]/50 ring-offset-1 ring-offset-[#F6F5F0] animate-pulse motion-reduce:animate-none',
                 )}
               >
@@ -317,7 +317,7 @@ export function CommandDock() {
               title={pendingTitle}
               className={cn(
                 'relative inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F9662C] px-3.5 py-1.5 text-[12px] font-semibold text-white',
-                'shadow-[inset_0_1px_0_rgba(255,255,255,0.36),0_6px_18px_-4px_rgba(249,102,44,0.48)] transition-all active:scale-[0.98] hover:bg-[#E55820]',
+                'shadow-[inset_0_1px_0_rgba(255,255,255,0.36),0_6px_18px_-4px_rgba(249,102,44,0.48)] transition-all active:scale-[0.96] hover:bg-[#E55820]',
                 isDirty &&
                   'ring-2 ring-[#F9662C]/55 ring-offset-1 ring-offset-[#F6F5F0] animate-pulse motion-reduce:animate-none',
               )}

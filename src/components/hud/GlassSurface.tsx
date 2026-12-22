@@ -1,5 +1,4 @@
-import { Component, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { GlassCard } from '../liquid-glass/glass-card';
+import type { CSSProperties, ReactNode } from 'react';
 import { cn } from '../../lib/utils';
 
 export interface GlassSurfaceProps {
@@ -13,101 +12,27 @@ export interface GlassSurfaceProps {
   'aria-label'?: string;
 }
 
-const MATTE_FALLBACK_CLASS = 'glass-sculpted text-[#141517]';
-
-function detectWebGL2(): boolean {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
-  try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2');
-    return Boolean(gl);
-  } catch {
-    return false;
-  }
-}
-
-function useCanUseLiquidGlass(): boolean {
-  const [canUse, setCanUse] = useState(false);
-
-  useEffect(() => {
-    const hasWebGL2 = detectWebGL2();
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const reducedTransparency = window.matchMedia('(prefers-reduced-transparency: reduce)');
-
-    const evaluate = () => {
-      setCanUse(hasWebGL2 && !reducedMotion.matches && !reducedTransparency.matches);
-    };
-
-    evaluate();
-    reducedMotion.addEventListener('change', evaluate);
-    reducedTransparency.addEventListener('change', evaluate);
-    return () => {
-      reducedMotion.removeEventListener('change', evaluate);
-      reducedTransparency.removeEventListener('change', evaluate);
-    };
-  }, []);
-
-  return canUse;
-}
-
-interface ErrorBoundaryState {
-  hasError: boolean;
-}
-
-class GlassErrorBoundary extends Component<
-  { fallback: ReactNode; children: ReactNode },
-  ErrorBoundaryState
-> {
-  state: ErrorBoundaryState = { hasError: false };
-
-  static getDerivedStateFromError(): ErrorBoundaryState {
-    return { hasError: true };
-  }
-
-  override render() {
-    if (this.state.hasError) return this.props.fallback;
-    return this.props.children;
-  }
-}
-
+// Milled frosted optical glass surface engineered to sit over the live Three.js WebGL diorama
+// without spawning extra WebGL2 contexts or starving GPU headroom on mobile/laptops.
 export function GlassSurface({
   children,
   className,
   style,
-  live = true,
-  tint = 0.74,
-  blur = 5,
   role,
   'aria-label': ariaLabel,
 }: GlassSurfaceProps) {
-  const canUseGlass = useCanUseLiquidGlass();
-
-  const matte = (
+  return (
     <div
       role={role}
       aria-label={ariaLabel}
       style={style}
-      className={cn(MATTE_FALLBACK_CLASS, className)}
+      className={cn(
+        'glass-sculpted text-[#141517]',
+        'shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_18px_42px_-12px_rgba(20,21,23,0.20),0_4px_10px_-2px_rgba(20,21,23,0.08)]',
+        className,
+      )}
     >
       {children}
     </div>
-  );
-
-  if (!canUseGlass) return matte;
-
-  return (
-    <GlassErrorBoundary fallback={matte}>
-      <GlassCard
-        role={role}
-        aria-label={ariaLabel}
-        live={live}
-        tint={tint}
-        blur={blur}
-        style={style}
-        className={cn('glass-optical-rim text-[#141517]', className)}
-      >
-        <div className="relative z-10">{children}</div>
-      </GlassCard>
-    </GlassErrorBoundary>
   );
 }
