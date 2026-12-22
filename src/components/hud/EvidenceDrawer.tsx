@@ -613,6 +613,11 @@ export function EvidenceDrawer() {
                     <span className="font-mono">15%</span> return charge reserve and{' '}
                     <span className="font-mono">30 s</span> scan dwell per site.
                   </li>
+                  <li>
+                    Battery model tracks starting charge (%), distance/scan energy burn (Wh), and
+                    a 15% hard return reserve. Battery aging, temperature derating, and
+                    state-of-health (SOH) are not modeled.
+                  </li>
                 </ul>
               </Tabs.Content>
             </Tabs.Root>

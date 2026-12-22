@@ -74,6 +74,7 @@ npm run preview      # Preview production bundle locally
 
 - Virtual 2D grid (`36 × 24` cells at `100 m` resolution) with flat terrain and no elevation/obstacle height modeling.
 - Constant per-drone cruise speed and linear `Wh/km` battery burn; wind fields, gusts, and variable payloads are not modeled.
+- Battery model tracks starting charge (%), distance/scan energy burn (Wh), and a 15% hard return reserve. Battery aging, temperature derating, and state-of-health (SOH) are not modeled.
 - No-fly closures are axis-aligned discrete cell rectangles (`active` or `bypassed`).
 - Deconfliction operates solely through pre-leg launch holds (`10 s` increments up to `180 s`) rather than altitude layering or speed modulation.
 - All telemetry, runtime (`ms`), scores, and handoff deltas are computed live from simulation inputs—no external telemetry or backend services are required.

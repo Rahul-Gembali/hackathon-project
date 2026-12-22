@@ -5,6 +5,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
 } from 'lucide-react';
 import { formatClockMMSS } from '../../state/diff';
@@ -31,6 +32,7 @@ export function CommandDock() {
   const taskDraft = useMissionStore((s) => s.taskDraft);
   const drones = useMissionStore((s) => s.drones);
   const isDirty = useMissionStore((s) => s.isDirty);
+  const hasReplanError = useMissionStore((s) => s.replanError !== null);
   const dirtyHints = useMissionStore((s) => s.dirtyHints);
   const playback = useMissionStore((s) => s.playback);
   const lastReturnSec = useMissionStore((s) => getActivePlan(s).metrics.lastReturnSec);
@@ -46,9 +48,13 @@ export function CommandDock() {
 
   const safeEnd = Math.max(1, lastReturnSec);
   const pendingTitle = dirtyHints.length > 0 ? dirtyHints.join('\n') : 'Re-solve fleet with current edits';
+  const editsPending = isDirty && !hasReplanError;
+  const playTitle = hasReplanError
+    ? 'Resolve replan error or discard pending edits to resume playback'
+    : editsPending ? 'Replan fleet or discard pending edits to resume playback' : undefined;
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-3 z-20 flex flex-col items-center gap-2 px-2.5">
+    <div className="flex w-full min-w-0 flex-col items-center gap-2">
       {/* Contextual inline popovers strictly while tool is active */}
       {activeTool === 'add_task' && (
         <div className="pointer-events-auto w-full max-w-[440px] rounded-xl border border-[#DCD8CC] bg-[#F6F5F0]/96 p-2.5 text-[#141517] shadow-[0_8px_24px_rgba(20,21,23,0.10)] backdrop-blur-md">
@@ -153,7 +159,6 @@ export function CommandDock() {
                   min={15}
                   max={100}
                   step={1}
-                  aria-label={`${drone.id} battery charge percent`}
                   onValueChange={([v]) => {
                     if (typeof v === 'number') missionStore.setDroneBattery(drone.id, v);
                   }}
@@ -167,7 +172,10 @@ export function CommandDock() {
                       }}
                     />
                   </Slider.Track>
-                  <Slider.Thumb className="block size-3.5 rounded-full border-2 border-[#141517] bg-[#FFFFFF] shadow-sm focus:outline-none focus:ring-2 focus:ring-[#141517]/25" />
+                  <Slider.Thumb
+                    aria-label={`${drone.id} battery charge percent`}
+                    className="block size-3.5 rounded-full border-2 border-[#141517] bg-[#FFFFFF] shadow-sm focus:outline-none focus:ring-2 focus:ring-[#141517]/25"
+                  />
                 </Slider.Root>
               </div>
             ))}
@@ -193,7 +201,7 @@ export function CommandDock() {
                 aria-pressed={activeTool === 'add_task'}
                 onClick={() => toggleTool('add_task')}
                 className={cn(
-                  'inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap',
+                  'inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap md:px-2',
                   activeTool === 'add_task'
                     ? 'border-[#141517] bg-[#141517] text-[#F6F5F0]'
                     : 'border-[#DCD8CC]/90 bg-[#FFFFFF]/80 text-[#141517] hover:border-[#141517]/40',
@@ -208,7 +216,7 @@ export function CommandDock() {
                 aria-pressed={activeTool === 'block_zone'}
                 onClick={() => toggleTool('block_zone')}
                 className={cn(
-                  'inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap',
+                  'inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap md:px-2',
                   activeTool === 'block_zone'
                     ? 'border-[#D92D20] bg-[#D92D20] text-white'
                     : 'border-[#DCD8CC]/90 bg-[#FFFFFF]/80 text-[#141517] hover:border-[#D92D20]/50',
@@ -223,7 +231,7 @@ export function CommandDock() {
                 aria-pressed={activeTool === 'battery'}
                 onClick={() => toggleTool('battery')}
                 className={cn(
-                  'inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap',
+                  'inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap md:px-2',
                   activeTool === 'battery'
                     ? 'border-[#141517] bg-[#141517] text-[#F6F5F0]'
                     : 'border-[#DCD8CC]/90 bg-[#FFFFFF]/80 text-[#141517] hover:border-[#141517]/40',
@@ -241,7 +249,7 @@ export function CommandDock() {
                 onClick={() => missionStore.replanFleet()}
                 title={pendingTitle}
                 className={cn(
-                  'relative inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F9662C] px-2.5 py-1 text-[11.5px] font-semibold text-white',
+                  'relative inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded-lg bg-[#F9662C] px-1.5 py-1 text-[11.5px] font-semibold text-white',
                   'shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_6px_18px_-4px_rgba(249,102,44,0.48)] transition-all active:scale-[0.96] hover:bg-[#E55820]',
                   isDirty && 'ring-2 ring-[#F9662C]/50 ring-offset-1 ring-offset-[#F6F5F0] animate-pulse motion-reduce:animate-none',
                 )}
@@ -265,7 +273,9 @@ export function CommandDock() {
               type="button"
               onClick={() => missionStore.setPlaying(!playback.isPlaying)}
               aria-label={playback.isPlaying ? 'Pause simulation' : 'Play simulation'}
-              className="inline-flex size-[32px] shrink-0 items-center justify-center rounded-lg border border-[#DCD8CC] bg-[#FFFFFF]/90 text-[#141517] transition-colors hover:border-[#141517]/45"
+              disabled={hasReplanError || editsPending}
+              title={playTitle}
+              className="inline-flex size-[32px] shrink-0 items-center justify-center rounded-lg border border-[#DCD8CC] bg-[#FFFFFF]/90 text-[#141517] transition-colors enabled:hover:border-[#141517]/45 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {playback.isPlaying ? (
                 <Pause className="size-3.5 fill-current" />
@@ -279,7 +289,6 @@ export function CommandDock() {
               min={0}
               max={safeEnd}
               step={1}
-              aria-label="Mission timeline scrubber"
               onValueChange={([v]) => {
                 if (typeof v === 'number') missionStore.scrubTo(v);
               }}
@@ -288,7 +297,10 @@ export function CommandDock() {
               <Slider.Track className="relative h-1.5 w-full grow overflow-hidden rounded-full bg-[#DCD8CC]">
                 <Slider.Range className="absolute h-full bg-[#141517]" />
               </Slider.Track>
-              <Slider.Thumb className="block size-3.5 rounded-full border-2 border-[#141517] bg-[#FFFFFF] shadow-sm transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-[#141517]/25" />
+              <Slider.Thumb
+                aria-label="Mission timeline scrubber"
+                className="block size-3.5 rounded-full border-2 border-[#141517] bg-[#FFFFFF] shadow-sm transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-[#141517]/25"
+              />
             </Slider.Root>
 
             <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-[#141517]/85">
@@ -310,7 +322,7 @@ export function CommandDock() {
           <span aria-hidden="true" className="hidden h-5 w-px bg-[#DCD8CC] md:inline-block" />
 
           {/* Desktop Right: ONE solid primary action button */}
-          <div className="hidden md:block">
+          <div className="hidden items-center gap-2 md:flex">
             <button
               type="button"
               onClick={() => missionStore.replanFleet()}
@@ -330,8 +342,27 @@ export function CommandDock() {
                 </span>
               )}
             </button>
+            {editsPending && (
+              <button
+                type="button"
+                onClick={missionStore.discardPendingEdits}
+                aria-label="Discard pending edits"
+                title="Discard pending edits"
+                className="hidden min-h-8 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#141517]/80 hover:bg-[#141517]/5 hover:text-[#141517] lg:inline-flex"
+              >
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+                Discard
+              </button>
+            )}
           </div>
         </div>
+        {editsPending && (
+          <div className="mt-1.5 flex justify-center">
+            <div role="status" className="rounded-full border border-amber-600/35 bg-amber-50 px-2.5 py-1 font-mono text-[10px] font-semibold text-[#141517]">
+              Prior plan · edits pending
+            </div>
+          </div>
+        )}
       </GlassSurface>
     </div>
   );
