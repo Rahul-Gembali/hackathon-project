@@ -89,6 +89,13 @@ function segmentCrossesActiveZone(a: GridCoord, b: GridCoord, zones: NoFlyZone[]
 class ModelParts {
   private batches = new Map<string, { geometry: THREE.BufferGeometry; transforms: THREE.Matrix4[]; colors: THREE.Color[] }>();
   private pose = new THREE.Object3D();
+  private origin?: THREE.Matrix4;
+
+  at(x: number, y: number, z: number, yaw: number, build: () => void) {
+    this.origin = new THREE.Matrix4().makeRotationY(yaw).setPosition(x, y, z);
+    build();
+    this.origin = undefined;
+  }
 
   add(kind: 'box' | 'round' | 'ball' | 'fir' | 'roof' | 'hip' | 'lamp', color: string,
       x: number, y: number, z: number, width: number, height: number, depth: number,
@@ -118,6 +125,7 @@ class ModelParts {
     this.pose.scale.set(width, height, depth);
     this.pose.rotation.set(pitch, yaw, roll, 'YXZ');
     this.pose.updateMatrix();
+    if (this.origin) this.pose.matrix.premultiply(this.origin);
     batch.transforms.push(this.pose.matrix.clone());
     batch.colors.push(new THREE.Color(color));
   }
@@ -308,10 +316,10 @@ function buildBasin(group: THREE.Group, scenario: ScenarioPreset, ripples: THREE
     face.position.set(span / 2, -0.42, 0);
     group.add(face);
   }
-  return { left, right, point, eastWest, coastal };
+  return { left, right, point, eastWest, coastal, paper };
 }
 
-function buildTerraces(group: THREE.Group, parts: ModelParts, scenario: ScenarioPreset) {
+function buildTerraces(group: THREE.Group, parts: ModelParts, scenario: ScenarioPreset, paper: THREE.Texture) {
   const levels: { outline: THREE.Vector2[]; height: number }[] = [];
   scenario.contourPolylines.forEach((line, index) => {
     const points = line.map(p => gridToWorld(p.x, p.y));
@@ -332,7 +340,7 @@ function buildTerraces(group: THREE.Group, parts: ModelParts, scenario: Scenario
     }
     const height = scenario.id === 'squall' ? (3 - index) * 0.15
       : scenario.id === 'highwater' && index === 0 ? 0.42 : 0.2;
-    slab(group, outline, -0.02, height, ['#F6F5F0', '#EAE5D8', '#DDD8C8'][index]);
+    slab(group, outline, -0.02, height, ['#FFFFFF', '#FAF7EA', '#F3EEDD'][index], paper);
     levels.push({ outline, height });
     const post = points[1];
     parts.add('round', '#805A34', post.x, height + 0.37, post.z, 0.065, 0.74, 0.065);
@@ -513,10 +521,53 @@ function bridge(parts: ModelParts, basin: ReturnType<typeof buildBasin>, u: numb
   }
 }
 
+function furnishRoads(group: THREE.Group, roads: ReturnType<typeof buildSurroundings>) {
+  const parts = new ModelParts();
+  for (const { x, y, z, yaw, variant, driveLength, driveRise } of roads.lots) {
+    parts.at(x, y, z, yaw, () => {
+      const scale = 0.87 + (variant % 6) * 0.052;
+      parts.add('box', '#A49B82', 0, -0.26, 0, 1.29, 0.5, 1.08);
+      parts.add('box', '#AFB96E', 0, -0.018, 0, 1.35, 0.05, 1.15);
+      house(parts, 0, 0, 0, variant, scale);
+      parts.add('box', '#536E41', -0.59, 0.08, 0.28, 0.11, 0.17, 0.63);
+      parts.add('box', '#DCD1AD', 0, driveRise / 2, 0.48 + driveLength / 2,
+        0.27, 0.045, Math.hypot(driveLength, driveRise), -Math.atan2(driveRise, driveLength));
+      if (variant % 4) {
+        const h = 0.57 + (variant % 7) * 0.064;
+        const leaf = ['#377052', '#67874D', '#BC8D38', '#8D9C4C'][variant % 7 % 4];
+        parts.add('round', '#745139', 0.59, h * 0.22, 0.53, 0.064, h * 0.52, 0.064);
+        parts.add('ball', leaf, 0.59, h * 0.68, 0.53, h * 0.57, h * 0.78, h * 0.61);
+        parts.add('ball', leaf, 0.5, h * 0.56, 0.63, h * 0.46, h * 0.46, h * 0.44);
+      }
+    });
+  }
+  roads.bridges.forEach(({ x, y, z, nx, nz, width }, i) => {
+    parts.at(x, y, z, Math.atan2(nx, nz), () => {
+      parts.add('box', '#797F7A', 0, -0.088, 0, 0.18, 0.16, width);
+      if (i % 8 === 0) parts.add('round', '#828580', 0, -0.5, 0, 0.3, 0.91, 0.68);
+      for (const side of [-1, 1]) {
+        parts.add('box', '#316663', 0, 0.146, side * width * 0.47, 0.18, 0.057, 0.05);
+        if (i % 2 === 0) parts.add('box', '#45615A', 0, 0.06, side * width * 0.47, 0.045, 0.15, 0.05);
+      }
+    });
+  });
+  for (const { x, y, z, nx, nz } of roads.approaches) {
+    parts.at(x, y, z, Math.atan2(nx, nz), () => {
+      parts.add('round', '#576369', 0, 0.24, 0.45, 0.047, 0.7, 0.047);
+      parts.add('box', '#F4F1DC', 0, 0.54, 0.45, 0.51, 0.26, 0.045);
+      parts.add('box', '#166953', 0, 0.54, 0.45, 0.47, 0.22, 0.053);
+      parts.add('box', '#FFF5D8', 0, 0.54, 0.45, 0.3, 0.034, 0.06);
+      for (const sign of [-1, 1]) parts.add('box', '#FFF5D8', -0.12, 0.54 + sign * 0.035, 0.45,
+        0.116, 0.035, 0.06, 0, 0, sign * 0.71);
+    });
+  }
+  parts.mount(group);
+}
+
 function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: THREE.Texture, tasks: MissionTask[]) {
   const basin = buildBasin(group, scenario, ripples);
   const parts = new ModelParts();
-  const elevation = buildTerraces(group, parts, scenario);
+  const elevation = buildTerraces(group, parts, scenario, basin.paper);
   let seed = 2308;
   const random = () => {
     seed = (seed * 16807) % 2147483647;
@@ -601,8 +652,12 @@ function populateValley(group: THREE.Group, scenario: ScenarioPreset, ripples: T
         if (radius < 4.55 && random() < 0.87) {
           tower(group, parts, facade, x, y, z, 1.28 + (1 - radius / 5) * (2.5 + random() * 3.3), serial);
         } else if (!park && random() < 0.79) {
-          house(parts, x, y, z, serial, 0.86 + random() * 0.35);
-          parts.add('box', '#778755', x, y + 0.09, z + 0.59, 1.05, 0.18, 0.12);
+          const outer = Math.hypot(x / 18, z / 12) > 0.94;
+          const yaw = outer ? 0.48 * Math.sign(x * z) + Math.sin(serial) * 0.18 : 0;
+          parts.at(x, y, z, yaw, () => {
+            house(parts, 0, 0, 0, serial, 0.86 + random() * (outer ? 0.17 : 0.35));
+            parts.add('box', '#778755', 0, 0.09, 0.59, 1.05, 0.18, 0.12);
+          });
           tree(x + 0.61, z - 0.27, 0.54 + random() * 0.35);
         } else {
           const count = 2 + Math.floor(random() * 5);
@@ -790,6 +845,16 @@ function createTerrainTopTexture(scenario: ScenarioPreset): THREE.CanvasTexture 
     ctx.roundRect((6 * col + 0.32) * sx, (4 * row + 0.32) * sy, 5.36 * sx, 3.36 * sy, 11);
     ctx.fill();
   }
+
+  // Feather the outer plots into the meadows rather than tracing the grid boundary.
+  ctx.save();
+  ctx.scale(cw / 2, ch / 2);
+  const edge = ctx.createRadialGradient(1, 1, 0.76, 1, 1, 1.18);
+  edge.addColorStop(0, '#BFC78A00');
+  edge.addColorStop(1, '#BFC78A');
+  ctx.fillStyle = edge;
+  ctx.fillRect(0, 0, 2, 2);
+  ctx.restore();
 
   // Subtle paper grain speckle
   let seed = 4219;
@@ -1413,6 +1478,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
       const frame = new THREE.Group();
       const surroundings = new THREE.Group();
       let surroundingScenario = '';
+      let updateTraffic: ((dt: number) => void) | undefined;
       terrainGroup.add(frame, surroundings);
       buildFrame(frame);
       lightMeshes(scene);
@@ -1509,18 +1575,9 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         groundHeight = valley.elevation;
         if (surroundingScenario !== scenario.id) {
           disposeContents(surroundings, shadows, [waterTex]);
-          const hillside = buildSurroundings(surroundings, valley.basin, waterTex);
-          const farms = new ModelParts();
-          for (const [x, z] of [[-14, -15], [6, -15], [10, 15], [-10, 15], [-21, -6], [21, 9]]) {
-            const y = hillside(x, z);
-            if (y < 0.25 || y > 2.8) continue;
-            const foundation = y + 0.18;
-            farms.add('box', '#A69B7F', x, foundation - 0.45, z, 1.32, 0.9, 0.94);
-            house(farms, x, foundation, z, Math.abs(x + z), 1.12);
-            farms.add('box', '#87523B', x + 0.92, foundation - 0.28, z, 0.64, 1.3, 0.78);
-            farms.add('roof', '#4D6065', x + 0.92, foundation + 0.5, z, 0.75, 0.32, 0.9);
-          }
-          farms.mount(surroundings);
+          const roads = buildSurroundings(surroundings, valley.basin, waterTex, valley.elevation);
+          updateTraffic = roads.updateTraffic;
+          furnishRoads(surroundings, roads);
           lightMeshes(surroundings);
           surroundingScenario = scenario.id;
         }
@@ -2052,6 +2109,7 @@ export const AirspaceScene3D = forwardRef<AirspaceScene3DHandle, AirspaceScene3D
         const distance = camera.position.distanceTo(controls.target);
         const { landscape, atmosphere, labels } = layersRef.current;
         surroundings.visible = landscape;
+        if (landscape && !reducedMotion) updateTraffic?.(dt);
         frame.visible = studioFloor.visible = !landscape;
         scene.background = landscape ? sky : vellum;
         mist.visible = atmosphere && landscape;

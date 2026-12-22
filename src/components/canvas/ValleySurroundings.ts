@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { buildRoads } from './ValleyRoads';
 import { GRID_COLS, GRID_ROWS } from '../../config/constants';
 
 const halfWidth = GRID_COLS / 2;
@@ -43,13 +44,14 @@ function makeHeightField(basin: Shoreline) {
     if (channel <= 0) return -0.18 + Math.max(-1, channel * 1.7);
 
     const edge = distanceFromCity(x, z);
-    const foothills = noise(x * 0.16, z * 0.16);
-    const ridge = 1 - Math.abs(2 * noise(x * 0.077 + 3.4, z * 0.073) - 1);
-    const detail = noise(x * 0.48, z * 0.48) + 0.35 * noise(x * 1.25, z * 1.25);
-    const highland = smoothstep(edge, 3, 16);
-    const elevation = smoothstep(edge, 0, 5) * (0.4 + 2.6 * foothills + 0.48 * detail)
-      + highland * (1.6 + 7.4 * ridge ** 2 + 2.1 * detail + 2 * foothills);
-    return -0.18 + 0.17 * smoothstep(channel, 0, 0.35) + elevation * smoothstep(channel, 0, 7);
+    // A low shelf at the town edge opens out to rolling, wooded foothills.
+    const foothills = noise(x * 0.105, z * 0.105);
+    const ridges = noise(x * 0.063 + 3.4, z * 0.071);
+    const elevation = smoothstep(edge, 0, 6) * (0.1 + 0.45 * foothills)
+      + smoothstep(edge, 2.5, 12.5) * (0.5 + 4.4 * ridges ** 2 + 0.66 * foothills);
+    // Ease out the relief before the mesh coarsens so distant roads stay on the surface.
+    const relief = lerp(elevation, 0.75, smoothstep(edge, 16, 22));
+    return -0.18 + 0.17 * smoothstep(channel, 0, 0.35) + relief * smoothstep(channel, 0, 7);
   };
 }
 
@@ -68,7 +70,6 @@ function buildHills(height: HeightField) {
   const xs = coordinates(halfWidth), zs = coordinates(halfDepth);
   const xyz: number[] = [], triangles: number[] = [], colors: number[] = [];
   const meadow = new THREE.Color('#A8B86C'), spruce = new THREE.Color('#466E52');
-  const stone = new THREE.Color('#858681'), snow = new THREE.Color('#F6F7F0');
   const grass = new THREE.Color('#BFC78A'), beach = new THREE.Color('#D3C6A3');
   const color = new THREE.Color();
   for (let j = 0; j < zs.length; j++) {
@@ -77,11 +78,8 @@ function buildHills(height: HeightField) {
       const edge = distanceFromCity(x, z);
       xyz.push(x, y, z);
       const patches = noise(0.31 * x, 0.31 * z);
-      const slope = Math.hypot(y - height(x + 0.35, z), y - height(x, z + 0.35));
       color.copy(meadow).lerp(spruce, smoothstep(patches + y * 0.05, 0.25, 0.97))
         .lerp(grass, 1 - smoothstep(edge, 0, 2.5))
-        .lerp(stone, smoothstep(slope + y * 0.065, 0.48, 0.95))
-        .lerp(snow, smoothstep(y + patches * 2 - slope * 1.4, 8.9, 11.5))
         .lerp(beach, 1 - smoothstep(y, -0.15, 0.02))
         .multiplyScalar(0.9 + hash(i, j) * 0.17);
       colors.push(color.r, color.g, color.b);
@@ -101,66 +99,17 @@ function buildHills(height: HeightField) {
   return mesh;
 }
 
-function trailOffset(x: number, z: number) {
-  return 1.82 + 0.53 * Math.sin(0.55 * (x + z)) + 0.29 * Math.sin(0.85 * (x - z));
-}
-
-// A walking trail skirts the raised city lots and breaks at each riverbank.
-function buildTrails(group: THREE.Group, height: HeightField) {
-  const positions: number[] = [], indices: number[] = [];
-  const points: THREE.Vector2[] = [];
-  const segments = 880;
-  for (let i = 0; i <= segments; i++) {
-    const angle = i * Math.PI * 2 / segments;
-    const dx = Math.cos(angle), dz = Math.sin(angle);
-    const radius = Math.min(halfWidth / Math.abs(dx), halfDepth / Math.abs(dz));
-    const x = radius * dx, z = radius * dz;
-    const margin = trailOffset(x, z);
-    // Use a rounded extension of the rectangular boundary around the corners.
-    let low = radius, high = radius + margin * 2.2;
-    for (let j = 0; j < 9; j++) {
-      const mid = (low + high) / 2;
-      if (distanceFromCity(mid * dx, mid * dz) < margin) low = mid;
-      else high = mid;
-    }
-    points.push(new THREE.Vector2(high * dx, high * dz));
-  }
-  let previousOnLand = false;
-  points.forEach((point, i) => {
-    const next = points[(i + 1) % segments];
-    const previous = points[(i + segments - 1) % segments];
-    const direction = next.clone().sub(previous).normalize();
-    const onLand = height(point.x, point.y) > -0.03;
-    for (const offset of [-0.12, 0.12]) {
-      const x = point.x + direction.y * offset, z = point.y - direction.x * offset;
-      positions.push(x, height(x, z) + 0.046, z);
-    }
-    if (previousOnLand && onLand) {
-      const v = i * 2;
-      indices.push(v - 2, v, v - 1, v, v + 1, v - 1);
-    }
-    previousOnLand = onLand;
-  });
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  const trail = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: '#DCC495', side: THREE.DoubleSide }));
-  trail.receiveShadow = true;
-  group.add(trail);
-}
-
-function buildForest(height: HeightField) {
+function buildForest(height: HeightField, occupied: (x: number, z: number) => boolean) {
   const trees: THREE.Matrix4[] = [];
   const colors: THREE.Color[] = [];
   const needles = new THREE.Color('#19483C'), tips = new THREE.Color('#759852');
   const pose = new THREE.Object3D();
-  for (let i = 0; i < 15500; i++) {
+  for (let i = 0; i < 12400; i++) {
     const x = (hash(i, 7) - 0.5) * 84, z = (hash(i, 9) - 0.5) * 72;
     const edge = distanceFromCity(x, z);
-    if (edge < 0.42 || edge > 22 || Math.abs(edge - trailOffset(x, z)) < 0.44) continue;
+    if (edge < 0.42 || edge > 22 || occupied(x, z)) continue;
     const y = height(x, z);
-    if (y < -0.02 || y > 6.1 || noise(x * 0.26, z * 0.26) < 0.39 + hash(i, 5) * 0.22) continue;
+    if (y < -0.02 || noise(x * 0.26, z * 0.26) < 0.34 + hash(i, 5) * 0.21) continue;
     const h = 0.42 + hash(i, 12) * 1.27;
     const color = needles.clone().lerp(tips, hash(i, 3) * 0.77);
     pose.rotation.y = i * 0.7;
@@ -183,9 +132,10 @@ function buildForest(height: HeightField) {
   return forest;
 }
 
-export function buildSurroundings(group: THREE.Group, basin: Shoreline, ripples: THREE.Texture) {
+export function buildSurroundings(group: THREE.Group, basin: Shoreline, ripples: THREE.Texture, cityHeight: HeightField) {
   const height = makeHeightField(basin);
-  group.add(buildHills(height), buildForest(height));
+  const roads = buildRoads(group, height, cityHeight, basin.coastal);
+  group.add(buildHills(height), buildForest(height, roads.occupied));
 
   // The surrounding water meets the simulation's river at the same level and UV scale.
   const water = new THREE.MeshStandardMaterial({
@@ -200,6 +150,5 @@ export function buildSurroundings(group: THREE.Group, basin: Shoreline, ripples:
     for (let i = 0; i < position.count; i++) uv.setXY(i, position.getX(i) / 4, -position.getZ(i) / 4);
     group.add(new THREE.Mesh(plane, water));
   }
-  buildTrails(group, height);
-  return height;
+  return roads;
 }
